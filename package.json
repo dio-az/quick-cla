@@ -1,0 +1,41 @@
+{
+	"name": "@dio-az/quick-cla",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"test": "node --test src/*.test.ts",
+		"typecheck": "effect-tsgo tsc",
+		"lint": "oxlint",
+		"fmt": "oxfmt",
+		"fmt:check": "oxfmt --check",
+		"check": "npm run typecheck && npm run lint && npm run fmt:check && npm test",
+		"dev": "wrangler dev",
+		"deploy": "wrangler deploy",
+		"db:migrate": "wrangler d1 migrations apply quick-cla --remote",
+		"db:migrate:local": "wrangler d1 migrations apply quick-cla --local"
+	},
+	"dependencies": {
+		"@effect/sql-d1": "^4.2.1",
+		"effect": "^4.2.1"
+	},
+	"devDependencies": {
+		"@cloudflare/workers-types": "^5.20261205.1",
+		"@commitlint/cli": "^21.3.0",
+		"@commitlint/config-conventional": "^21.3.0",
+		"@effect/tsgo": "^0.77.1",
+		"@types/node": "^26.6.11",
+		"lefthook": "^2.3.2",
+		"oxfmt": "^0.82.0",
+		"oxlint": "^1.97.0",
+		"typescript": "^7.0.2",
+		"wrangler": "^4.173.1"
+	},
+	"commitlint": {
+		"extends": [
+			"@commitlint/config-conventional"
+		]
+	},
+	"allowScripts": {
+		"lefthook": false
+	}
+}

@@ -1,0 +1,46 @@
+{
+	"name": "quick-cla",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-12-07",
+	"workers_dev": false,
+	"preview_urls": false,
+	"observability": {
+		"logs": {
+			"enabled": true
+		},
+		"traces": {
+			"enabled": true
+		}
+	},
+	"route": {
+		"pattern": "quick-cla.dio-az.dev",
+		"custom_domain": true
+	},
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "quick-cla",
+			"database_id": "7d8bbefa-3f72-46df-a73e-21903c383a32"
+		}
+	],
+	"queues": {
+		"producers": [
+			{
+				"binding": "QUEUE",
+				"queue": "quick-cla"
+			}
+		],
+		"consumers": [
+			{
+				"queue": "quick-cla",
+				"max_concurrency": 1,
+				"max_retries": 5,
+				"retry_delay": 30,
+				"dead_letter_queue": "quick-cla-dlq"
+			}
+		]
+	},
+	"vars": {
+		"PRIVACY_CONTACT": "hi@dio-az.dev"
+	}
+}

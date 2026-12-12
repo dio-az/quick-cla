@@ -1,0 +1,18 @@
+{
+	"$schema": "./node_modules/oxlint/configuration_schema.json",
+	"rules": {
+		"func-style": ["error", "expression"],
+		"typescript/array-type": ["error", { "default": "generic" }],
+		"typescript/consistent-type-assertions": ["error", { "assertionStyle": "never" }],
+		"typescript/no-non-null-assertion": "error"
+	},
+	"overrides": [
+		{
+			"files": ["*.test.ts", "test-helpers.ts"],
+			"rules": {
+				"typescript/consistent-type-assertions": "off",
+				"typescript/no-non-null-assertion": "off"
+			}
+		}
+	]
+}
