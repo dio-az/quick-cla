@@ -12,7 +12,7 @@ When Quick CLA records an individual acceptance, it saves the `CLA.md` text as `
 
 ### `cla_events`
 
-Each row has a sequence number (`seq`), an `action` (`granted` or `revoked`), a `scope`, a numeric `github_user_id`, a `cla_sha256`, and an `occurred_at` timestamp. The scope is `repo:<repository-id>` for an individual CLA or `ccla:<entity-slug>` for corporate membership. `gh api repositories/<repository-id> --jq .full_name` prints a repository's current name. An individual acceptance also stores `pull_request`, `comment_id`, and `accepted_text`, which lead back to the original comment if it still exists on GitHub.
+Each row has a sequence number (`seq`), an `action` (`granted` or `revoked`), a `scope`, a numeric `github_user_id`, a `cla_sha256`, and an `occurred_at` timestamp. The scope is `repo:<repository-id>` for an individual CLA or `ccla:<entity-slug>` for corporate membership. `gh api repositories/<repository-id> --jq .full_name` prints a repository's current name. An individual acceptance also stores `pull_request`, `comment_id`, and `comment_body`, which lead back to the original comment if it still exists on GitHub.
 
 ### `ccla_records`
 

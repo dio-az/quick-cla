@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS cla_events (
 	github_user_id INTEGER NOT NULL,
 	pull_request INTEGER,
 	comment_id INTEGER,
-	accepted_text TEXT,
+	comment_body TEXT,
 	-- The replay guard compares timestamps, and a NULL comparison would let a grant through.
 	occurred_at TEXT NOT NULL CHECK (unixepoch(occurred_at, 'subsec') IS NOT NULL)
 );

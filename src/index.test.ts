@@ -622,10 +622,10 @@ describe('pull request check', () => {
 		assert.deepEqual(
 			{
 				...raw
-					.prepare('SELECT github_user_id, comment_id, accepted_text FROM cla_events')
+					.prepare('SELECT github_user_id, comment_id, comment_body FROM cla_events')
 					.get(),
 			},
-			{ github_user_id: 42, comment_id: 501, accepted_text: ACCEPTANCE_PHRASE },
+			{ github_user_id: 42, comment_id: 501, comment_body: ACCEPTANCE_PHRASE },
 		);
 		assert.deepEqual(acceptMock.updatedCommentIds, [statusComment.id]);
 		assert.deepEqual(acceptMock.reactions, [{ id: 501, content: 'hooray' }]);

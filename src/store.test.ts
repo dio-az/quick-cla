@@ -24,7 +24,7 @@ const acceptance = ({
 	userId: 42,
 	prNumber,
 	commentId,
-	acceptedText: ACCEPTANCE_PHRASE,
+	commentBody: ACCEPTANCE_PHRASE,
 	signedAt: DateTime.makeUnsafe(signedAt),
 });
 

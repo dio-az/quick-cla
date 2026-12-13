@@ -184,7 +184,7 @@ const handleAcceptanceComment = Effect.fnUntraced(function* ({
 		userId: user.id,
 		prNumber: job.prNumber,
 		commentId: comment.id,
-		acceptedText: comment.body,
+		commentBody: comment.body,
 		signedAt: comment.created_at,
 	});
 	if (!recorded) return Option.none();

@@ -47,7 +47,7 @@ export class ClaStore extends Context.Service<ClaStore>()('@dio-az/quick-cla/sto
 			readonly userId: number;
 			readonly prNumber: number;
 			readonly commentId: number;
-			readonly acceptedText: string;
+			readonly commentBody: string;
 			readonly signedAt: DateTime.Utc;
 		}) {
 			const scope = repoScope(input.repoId);
@@ -70,11 +70,11 @@ export class ClaStore extends Context.Service<ClaStore>()('@dio-az/quick-cla/sto
 				})}`,
 				sql`INSERT INTO cla_events (
 						action, scope, cla_sha256, github_user_id,
-						pull_request, comment_id, accepted_text, occurred_at
+						pull_request, comment_id, comment_body, occurred_at
 					)
 					SELECT
 						'granted', ${scope}, ${input.claSha256}, ${input.userId},
-						${input.prNumber}, ${input.commentId}, ${input.acceptedText}, ${signedAtIso}
+						${input.prNumber}, ${input.commentId}, ${input.commentBody}, ${signedAtIso}
 					WHERE NOT EXISTS (
 						SELECT 1 FROM (${latestEvent}) latest
 						WHERE latest.action = 'granted'
