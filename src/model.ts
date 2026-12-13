@@ -11,12 +11,6 @@ export const NullishString = Schema.NullOr(Schema.String).pipe(
 // Comment comparisons rely on this trim.
 const CommentBody = NullishString.pipe(Schema.decode(SchemaTransformation.trim()));
 
-// Never displayed, so lowercasing is safe. An empty domain would match `x@`.
-const Identifier = Schema.Trim.pipe(
-	Schema.decode(SchemaTransformation.toLowerCase()),
-	Schema.check(Schema.isNonEmpty()),
-);
-
 const GitHubUser = Schema.Struct({
 	id: Schema.Int,
 	login: NullishString,
@@ -45,16 +39,14 @@ export const IssueComment = Schema.Struct({
 });
 export type IssueComment = typeof IssueComment.Type;
 
-export interface CommitAuthor {
-	readonly email: string;
-	readonly user: Option.Option<GitHubUser>;
-}
+// GraphQL commit authors carry no account type, so only the login marks a bot.
+export type CommitUser = Pick<GitHubUser, 'id' | 'login'>;
 
 export interface Commit {
 	readonly sha: string;
 	readonly committedAt: DateTime.Utc;
 	readonly verifiedAuthorId: Option.Option<number>;
-	readonly authors: ReadonlyArray<CommitAuthor>;
+	readonly authors: ReadonlyArray<Option.Option<CommitUser>>;
 	readonly authorsTruncated: boolean;
 }
 
@@ -76,14 +68,6 @@ export const ClaEvent = Schema.Struct({
 	github_user_id: Schema.Int,
 });
 export type ClaEvent = typeof ClaEvent.Type;
-
-export const CclaRecord = Schema.Struct({
-	entity_slug: Schema.String,
-	cla_sha256: Schema.String,
-	repositories: Schema.fromJsonString(Schema.Array(Identifier)),
-	corporate_domains: Schema.fromJsonString(Schema.Array(Identifier)),
-});
-export type CclaRecord = typeof CclaRecord.Type;
 
 const JobTarget = Schema.Struct({
 	repo: Schema.String,

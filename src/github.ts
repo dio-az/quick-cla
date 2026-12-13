@@ -20,9 +20,8 @@ import { Jwk, Jwt } from 'effect/jose';
 import {
 	type CheckConclusion,
 	type Commit,
-	type CommitAuthor,
+	type CommitUser,
 	IssueComment,
-	NullishString,
 	PullRequest,
 } from './model.ts';
 
@@ -66,7 +65,6 @@ query($owner: String!, $name: String!, $pr: Int!, $after: String) {
             authors(first: 20) {
               totalCount
               nodes {
-                email
                 user { databaseId login }
               }
             }
@@ -92,7 +90,6 @@ const GraphQLUser = Schema.Struct({
 });
 
 const GraphQLActor = Schema.Struct({
-	email: NullishString,
 	user: Schema.OptionFromNullOr(GraphQLUser),
 });
 type GraphQLActor = typeof GraphQLActor.Type;
@@ -253,12 +250,8 @@ const paginate = <A, E>(
 		}),
 	).pipe(Stream.runCollect);
 
-const toCommitAuthor = (actor: GraphQLActor): CommitAuthor => ({
-	email: actor.email,
-	user: Option.flatMap(actor.user, (u) =>
-		Option.map(u.databaseId, (id) => ({ id, login: u.login, type: '' })),
-	),
-});
+const toCommitUser = (actor: GraphQLActor): Option.Option<CommitUser> =>
+	Option.flatMap(actor.user, (u) => Option.map(u.databaseId, (id) => ({ id, login: u.login })));
 
 // A valid signature vouches only for its signer: the committer, for GitHub web-flow signatures.
 const extractVerifiedAuthorId = (c: GraphQLCommitNode['commit']) =>
@@ -274,7 +267,7 @@ const toCommit = ({ commit: c }: GraphQLCommitNode): Commit => ({
 	sha: c.oid,
 	committedAt: c.committedDate,
 	verifiedAuthorId: extractVerifiedAuthorId(c),
-	authors: c.authors.nodes.map(toCommitAuthor),
+	authors: c.authors.nodes.map(toCommitUser),
 	authorsTruncated: c.authors.totalCount > c.authors.nodes.length,
 });
 

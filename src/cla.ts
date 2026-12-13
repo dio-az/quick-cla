@@ -16,11 +16,10 @@ import {
 } from 'effect';
 import type {
 	Agreement,
-	CclaRecord,
 	CheckConclusion,
 	ClaEvent,
 	Commit,
-	CommitAuthor,
+	CommitUser,
 	GitHubUser,
 	IssueComment,
 	PullRequest,
@@ -39,17 +38,17 @@ const MAX_MENTIONS = 50;
 export interface AuthorInfo {
 	readonly userId: number;
 	readonly login: string;
-	readonly emails: HashSet.HashSet<string>;
 	readonly latestUnverifiedThirdPartyAt: Option.Option<DateTime.Utc>;
 }
 
 interface AuthorSummary {
 	readonly authors: HashMap.HashMap<number, AuthorInfo>;
-	readonly unlinked: ReadonlyArray<{ readonly sha: string; readonly email: string }>;
+	readonly unlinked: ReadonlyArray<string>;
 	readonly authorsTruncated: boolean;
 }
 
-type Coverage = HashSet.HashSet<string>;
+type GrantKey = readonly [scope: string, userId: number, claSha256: string];
+type Coverage = HashSet.HashSet<GrantKey>;
 
 export type CommentAction = Data.TaggedEnum<{
 	None: {};
@@ -59,14 +58,13 @@ export type CommentAction = Data.TaggedEnum<{
 export const CommentAction = Data.taggedEnum<CommentAction>();
 
 // GitHub returns `[bot]` and `quick-cla[bot]` in lowercase.
+const isBotLogin = (login: string) => login.endsWith('[bot]');
 export const isBot = (user: Pick<GitHubUser, 'type' | 'login'>) =>
-	user.type === 'Bot' || user.login.endsWith('[bot]');
+	user.type === 'Bot' || isBotLogin(user.login);
 export const isOwnBot = (user: Pick<GitHubUser, 'login'>) => user.login === BOT_LOGIN;
 export const isOpen = (item: { readonly state: string }) => item.state === 'open';
 
 export const repoScope = (repoId: number) => `repo:${repoId}`;
-// A CHECK in the migration keeps entity slugs lowercase.
-export const cclaScope = (slug: string) => `ccla:${slug}`;
 
 export const isAcceptanceComment = (body: string) => body === ACCEPTANCE_PHRASE;
 
@@ -77,7 +75,7 @@ export const isPersonalAcceptance = (comment: IssueComment) =>
 export const renderWrongAuthorReply = (login: string) =>
 	`@${login}, your GitHub account is not listed as a commit author on this pull request. Only listed commit authors can accept the CLA for their own commits (if your commit email isn't linked to this account, add it in GitHub settings first).`;
 
-const grantKey = (scope: string, uid: number, sha: string) => `${scope}\0${uid}\0${sha}`;
+const grantKey = (scope: string, uid: number, sha: string): GrantKey => [scope, uid, sha];
 
 export const parseAllowlist = flow(
 	Str.split(','),
@@ -90,7 +88,7 @@ export const projectEvents = (events: ReadonlyArray<ClaEvent>): Coverage =>
 	pipe(
 		events,
 		Arr.sortWith((e) => e.seq, Order.Number),
-		Arr.reduce(HashSet.empty<string>(), (active, ev) =>
+		Arr.reduce(HashSet.empty<GrantKey>(), (active, ev) =>
 			(ev.action === 'granted' ? HashSet.add : HashSet.remove)(
 				active,
 				grantKey(ev.scope, ev.github_user_id, ev.cla_sha256),
@@ -104,27 +102,23 @@ export const hasActiveGrant = (coverage: Coverage, scope: string, uid: number, s
 // Option.makeOrder sorts None first, so max returns the later of two optional times.
 const latest = Order.max(Option.makeOrder<DateTime.Utc>(DateTime.Order));
 
-const UNKNOWN_AUTHOR: CommitAuthor = { email: '', user: Option.none() };
-
 interface AuthorRow {
 	readonly commit: Commit;
-	readonly email: string;
-	readonly user: Option.Option<GitHubUser>;
+	readonly user: Option.Option<CommitUser>;
 	readonly isGitAuthor: boolean;
 }
 
 interface LinkedRow extends Omit<AuthorRow, 'user'> {
-	readonly user: GitHubUser;
+	readonly user: CommitUser;
 }
 
 // A commit with no authors yields one unlinked row, which fails the check. GitHub lists the git
 // author first, then the Co-authored-by trailers.
 const authorRows = (commits: ReadonlyArray<Commit>): ReadonlyArray<AuthorRow> =>
 	commits.flatMap((commit) =>
-		(commit.authors.length > 0 ? commit.authors : [UNKNOWN_AUTHOR]).map((author, index) => ({
+		(commit.authors.length > 0 ? commit.authors : [Option.none()]).map((user, index) => ({
 			commit,
-			email: author.email,
-			user: author.user,
+			user,
 			isGitAuthor: index === 0,
 		})),
 	);
@@ -140,8 +134,6 @@ const toAuthorInfo = (
 	return {
 		userId: user.id,
 		login: user.login,
-		// Empty emails stay, so their author fails the CCLA domain check.
-		emails: HashSet.fromIterable(rows.map((r) => r.email)),
 		latestUnverifiedThirdPartyAt: Arr.reduce(rows, Option.none<DateTime.Utc>(), (acc, r) =>
 			hasAuthorshipProof(r.commit, user.id, prAuthorId)
 				? acc
@@ -158,13 +150,12 @@ export const collectAuthors = (
 	// Anyone can put an exempt account's email on a commit, so an exempt git author needs proof of
 	// authorship. An exempt co-author is skipped, since the git author still answers for the commit.
 	const isExempt = (r: LinkedRow) =>
-		(isBot(r.user) || HashSet.has(allowlist, r.user.login.toLowerCase())) &&
+		(isBotLogin(r.user.login) || HashSet.has(allowlist, r.user.login.toLowerCase())) &&
 		(!r.isGitAuthor || hasAuthorshipProof(r.commit, r.user.id, prAuthorId));
 	const [linked, unlinked] = Arr.partition(authorRows(commits), (r) =>
 		Option.match(r.user, {
 			onSome: (user) => Result.succeed({ ...r, user }),
-			onNone: () =>
-				Result.fail({ sha: r.commit.sha.slice(0, 12), email: r.email || '<unknown>' }),
+			onNone: () => Result.fail(r.commit.sha.slice(0, 12)),
 		}),
 	);
 	const authors = pipe(
@@ -177,39 +168,9 @@ export const collectAuthors = (
 	);
 	return {
 		authors,
-		unlinked,
+		unlinked: Arr.dedupe(unlinked),
 		authorsTruncated: commits.some((c) => c.authorsTruncated),
 	};
-};
-
-// CclaRecord already lowercases domains and repositories.
-const emailInDomains = (email: string, domains: ReadonlyArray<string>) => {
-	const at = email.lastIndexOf('@');
-	return at > 0 && domains.includes(email.slice(at + 1).toLowerCase());
-};
-
-const coversRepo = (ccla: CclaRecord, repo: string) =>
-	ccla.repositories.includes('*') || ccla.repositories.includes(repo.toLowerCase());
-
-export const coveredByCcla = ({
-	cclas,
-	coverage,
-	repo,
-	claSha256,
-}: {
-	readonly cclas: ReadonlyArray<CclaRecord>;
-	readonly coverage: Coverage;
-	readonly repo: string;
-	readonly claSha256: string;
-}) => {
-	const eligible = cclas.filter((c) => c.cla_sha256 === claSha256 && coversRepo(c, repo));
-	return ({ userId, emails }: Pick<AuthorInfo, 'userId' | 'emails'>) =>
-		HashSet.size(emails) > 0 &&
-		eligible.some(
-			(ccla) =>
-				hasActiveGrant(coverage, cclaScope(ccla.entity_slug), userId, claSha256) &&
-				HashSet.every(emails, (email) => emailInDomains(email, ccla.corporate_domains)),
-		);
 };
 
 const latestConfirmationByUser = (comments: ReadonlyArray<IssueComment>) =>
@@ -231,18 +192,13 @@ const mentions = (authors: ReadonlyArray<AuthorInfo>) => {
 };
 const section = (condition: boolean, lines: ReadonlyArray<string>) =>
 	condition ? [...lines, ''] : [];
-// Anyone can set a commit email; a backtick or newline would escape the code block.
-const sanitizeEmail = (email: string) => email.replace(/[`\r\n]/g, ' ').slice(0, 120);
-
-const renderUnlinkedLines = (
-	unlinked: ReadonlyArray<{ readonly sha: string; readonly email: string }>,
-) => {
+const renderUnlinkedLines = (unlinked: ReadonlyArray<string>) => {
 	const visible = unlinked.slice(0, MAX_UNLINKED_DISPLAY);
 	const remaining = unlinked.length - visible.length;
 	return [
-		'**Unlinked commit author email(s):** Not linked to a verified GitHub account:',
+		'**Unlinked commit author(s):** GitHub could not link an author or co-author on each commit below to a GitHub account:',
 		'```text',
-		...visible.map((u) => `${u.sha}  ${sanitizeEmail(u.email)}`),
+		...visible,
 		...(remaining > 0 ? [`... and ${remaining} more`] : []),
 		'```',
 		'',
@@ -273,7 +229,7 @@ const renderComment = ({
 	readonly authorsTruncated: boolean;
 	readonly missing: ReadonlyArray<AuthorInfo>;
 	readonly needsProof: ReadonlyArray<AuthorInfo>;
-	readonly unlinked: ReadonlyArray<{ readonly sha: string; readonly email: string }>;
+	readonly unlinked: ReadonlyArray<string>;
 	readonly privacyContact: Option.Option<string>;
 }) =>
 	passed
@@ -330,7 +286,6 @@ export const evaluate = ({
 	summary,
 	comments,
 	coverage,
-	cclas,
 	repo,
 	repoId,
 	agreement,
@@ -341,7 +296,6 @@ export const evaluate = ({
 	readonly summary: AuthorSummary;
 	readonly comments: ReadonlyArray<IssueComment>;
 	readonly coverage: Coverage;
-	readonly cclas: ReadonlyArray<CclaRecord>;
 	readonly repo: string;
 	readonly repoId: number;
 	readonly agreement: Pick<Agreement, 'ref' | 'sha256'>;
@@ -352,10 +306,8 @@ export const evaluate = ({
 	const confirmations = latestConfirmationByUser(comments);
 	const scope = repoScope(repoId);
 	const claSha256 = agreement.sha256;
-	const isCoveredByCcla = coveredByCcla({ cclas, coverage, repo, claSha256 });
 
-	const isCovered = (info: AuthorInfo) =>
-		hasActiveGrant(coverage, scope, info.userId, claSha256) || isCoveredByCcla(info);
+	const isCovered = (info: AuthorInfo) => hasActiveGrant(coverage, scope, info.userId, claSha256);
 
 	const [covered, missing] = pipe(
 		HashMap.toValues(summary.authors),

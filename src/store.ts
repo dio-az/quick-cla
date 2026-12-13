@@ -1,10 +1,9 @@
 import { D1Client } from '@effect/sql-d1';
 import { Context, DateTime, Effect, HashSet, Layer, Schema } from 'effect';
 import { projectEvents, repoScope } from './cla.ts';
-import { CclaRecord, ClaEvent } from './model.ts';
+import { ClaEvent } from './model.ts';
 
 const decodeClaEvents = Schema.decodeUnknownEffect(Schema.Array(ClaEvent));
-const decodeCclaRecords = Schema.decodeUnknownEffect(Schema.Array(CclaRecord));
 
 export class ClaStore extends Context.Service<ClaStore>()('@dio-az/quick-cla/store/ClaStore', {
 	make: Effect.gen(function* () {
@@ -19,28 +18,21 @@ export class ClaStore extends Context.Service<ClaStore>()('@dio-az/quick-cla/sto
 			readonly claSha256: string;
 			readonly userIds: ReadonlyArray<number>;
 		}) {
-			if (userIds.length === 0) return { coverage: HashSet.empty<string>(), cclas: [] };
+			if (userIds.length === 0) return HashSet.empty();
 
 			const scope = repoScope(repoId);
 
-			const [eventsRaw, cclasRaw] = yield* sql.batch([
-				sql`SELECT seq, action, scope, cla_sha256, github_user_id
-					FROM cla_events
-					WHERE cla_sha256 = ${claSha256}
-					  AND github_user_id IN (SELECT value FROM json_each(${JSON.stringify(userIds)}))
-					  AND (scope = ${scope} OR scope LIKE 'ccla:%')`,
-				sql`SELECT entity_slug, cla_sha256,
-					       repositories_json AS repositories, corporate_domains_json AS corporate_domains
-					FROM ccla_records
-					WHERE cla_sha256 = ${claSha256}`,
-			]);
+			const eventsRaw = yield* sql`SELECT seq, action, scope, cla_sha256, github_user_id
+				FROM cla_events
+				WHERE cla_sha256 = ${claSha256}
+				  AND github_user_id IN (SELECT value FROM json_each(${JSON.stringify(userIds)}))
+				  AND scope = ${scope}`;
 
 			const events = yield* decodeClaEvents(eventsRaw);
-			const cclas = yield* decodeCclaRecords(cclasRaw);
-			return { coverage: projectEvents(events), cclas };
+			return projectEvents(events);
 		});
 
-		const recordIclaAcceptance = Effect.fn('ClaStore.recordIclaAcceptance')(function* (input: {
+		const recordAcceptance = Effect.fn('ClaStore.recordAcceptance')(function* (input: {
 			readonly repoId: number;
 			readonly claSha256: string;
 			readonly claText: string;
@@ -87,7 +79,7 @@ export class ClaStore extends Context.Service<ClaStore>()('@dio-az/quick-cla/sto
 			return recorded.length > 0;
 		});
 
-		return { recordIclaAcceptance, loadCoverage } as const;
+		return { recordAcceptance, loadCoverage } as const;
 	}),
 }) {
 	static readonly layer = (db: D1Database) =>

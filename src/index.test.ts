@@ -5,13 +5,12 @@ import {
 	ACCEPTANCE_PHRASE,
 	CHECK_NAME,
 	COMMENT_MARKER,
-	cclaScope,
 	renderWrongAuthorReply,
 	repoScope,
 } from './cla.ts';
 import { type WorkerEnv, handleQueue, handleWebhook } from './index.ts';
 import type { JobEncoded } from './model.ts';
-import { createMemoryD1, insertCcla, insertEvent } from './test-helpers.ts';
+import { createMemoryD1, insertEvent } from './test-helpers.ts';
 
 const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const TEST_PEM = privateKey.export({ type: 'pkcs1', format: 'pem' });
@@ -220,19 +219,15 @@ const graphQLCommit = ({
 	sha = HEAD_SHA,
 	uid = 42,
 	login = 'alice',
-	email = 'alice@example.com',
 	committedDate = '2026-12-07T13:00:00Z',
 	committerId = undefined as number | undefined,
 	signature = null as Signature | null,
-	coAuthors = [] as ReadonlyArray<{ uid: number; login: string; email: string }>,
+	coAuthors = [] as ReadonlyArray<{ uid: number; login: string }>,
 	hiddenAuthors = 0,
 } = {}) => {
 	const nodes = [
-		{ email, user: { databaseId: uid, login } },
-		...coAuthors.map((ca) => ({
-			email: ca.email,
-			user: { databaseId: ca.uid, login: ca.login },
-		})),
+		{ user: { databaseId: uid, login } },
+		...coAuthors.map((ca) => ({ user: { databaseId: ca.uid, login: ca.login } })),
 	];
 	return {
 		commit: {
@@ -738,7 +733,7 @@ describe('pull request check', () => {
 		for (const [name, authors, summary] of [
 			[
 				'co-author needs to accept',
-				{ coAuthors: [{ uid: 43, login: 'bob', email: 'bob@example.com' }] },
+				{ coAuthors: [{ uid: 43, login: 'bob' }] },
 				/\*\*Pending acceptance:\*\* @bob\n/,
 			],
 			['hidden authors fail closed', { hiddenAuthors: 1 }, /Too many commit authors/],
@@ -766,7 +761,6 @@ describe('pull request check', () => {
 				graphQLCommit({
 					uid: 43,
 					login: 'bob',
-					email: 'bob@example.com',
 					signature: signedBy(43),
 				}),
 			],
@@ -861,7 +855,6 @@ describe('pull request check', () => {
 				graphQLCommit({
 					uid: 2,
 					login: 'renovate[bot]',
-					email: 'renovate[bot]@users.noreply.github.com',
 				}),
 			],
 		});
@@ -873,7 +866,7 @@ describe('pull request check', () => {
 	it('exempts the logins in ALLOWLIST', async () => {
 		const mock = createMockGitHub({
 			pr: restPullRequest({ uid: 7, login: 'Owner' }),
-			commits: [graphQLCommit({ uid: 7, login: 'Owner', email: 'owner@example.com' })],
+			commits: [graphQLCommit({ uid: 7, login: 'Owner' })],
 		});
 		await dispatchWebhook(pullRequestEvent(), createMemoryD1().db, mock.fetchFn, {
 			ALLOWLIST: ' oWnEr , other ',
@@ -891,17 +884,11 @@ describe('pull request check', () => {
 		assert.doesNotMatch(mock.postedComments[0]!.body, /Contact:/);
 	});
 
-	it('covers a CCLA member on check run and check suite re-runs', async (t) => {
+	it('re-evaluates a covered author on check run and check suite re-runs', async (t) => {
 		const { db, raw } = createMemoryD1();
-		insertCcla(raw, {
-			slug: 'acme-corp',
-			claSha256: CLA_SHA,
-			repositories: [REPO.full_name],
-			domains: ['acme.example'],
-		});
 		insertEvent(raw, {
 			action: 'granted',
-			scope: cclaScope('acme-corp'),
+			scope: repoScope(REPO.id),
 			claSha256: CLA_SHA,
 			userId: 42,
 			occurredAt: '2026-12-07T14:50:00Z',
@@ -912,9 +899,7 @@ describe('pull request check', () => {
 			['check suite', checkSuiteEvent()],
 		] as const) {
 			await t.test(name, async () => {
-				const mock = createMockGitHub({
-					commits: [graphQLCommit({ email: 'alice@acme.example' })],
-				});
+				const mock = createMockGitHub();
 				await dispatchWebhook(req, db, mock.fetchFn);
 				assert.equal(mock.checkRuns[0]!.conclusion, 'success');
 			});

@@ -8,10 +8,11 @@ const MIGRATION_SQL = readFileSync(
 );
 
 interface BoundStatement {
+	readonly all: () => Promise<{ results: Array<unknown>; success: true; meta: {} }>;
 	readonly executeAll: () => { results: Array<unknown>; success: true; meta: {} };
 }
 
-// ClaStore runs every query through batch(), so the fake implements only prepare, bind and batch.
+// D1Client executes standalone queries via prepare().bind().all() and atomic writes via batch().
 // batch() runs in one transaction, as in D1.
 export const createMemoryD1 = () => {
 	const raw = new DatabaseSync(':memory:');
@@ -21,15 +22,16 @@ export const createMemoryD1 = () => {
 		prepare(sql: string) {
 			const stmt = raw.prepare(sql);
 			return {
-				bind: (...params: Array<SQLInputValue>): BoundStatement => ({
-					executeAll() {
+				bind: (...params: Array<SQLInputValue>): BoundStatement => {
+					const executeAll = () => {
 						const results =
 							stmt.columns().length > 0
 								? stmt.all(...params)
 								: (stmt.run(...params), []);
-						return { results, success: true, meta: {} };
-					},
-				}),
+						return { results, success: true as const, meta: {} };
+					};
+					return { all: async () => executeAll(), executeAll };
+				},
 			};
 		},
 		async batch(statements: ReadonlyArray<BoundStatement>) {
@@ -48,36 +50,7 @@ export const createMemoryD1 = () => {
 	return { db, raw };
 };
 
-export const insertCcla = (
-	raw: DatabaseSync,
-	{
-		slug,
-		claSha256,
-		repositories,
-		domains,
-	}: {
-		slug: string;
-		claSha256: string;
-		repositories: ReadonlyArray<string>;
-		domains: ReadonlyArray<string>;
-	},
-) =>
-	raw
-		.prepare(
-			`INSERT INTO ccla_records
-				(entity_slug, entity_name, cla_sha256, document_sha256, repositories_json, corporate_domains_json)
-				VALUES (?, ?, ?, ?, ?, ?)`,
-		)
-		.run(
-			slug,
-			slug,
-			claSha256,
-			'b'.repeat(64),
-			JSON.stringify(repositories),
-			JSON.stringify(domains),
-		);
-
-// An admin event, inserted through SQL as docs/setup.md describes.
+// An admin event inserted directly into D1.
 export const insertEvent = (
 	raw: DatabaseSync,
 	{

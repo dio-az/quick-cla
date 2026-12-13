@@ -177,7 +177,7 @@ const handleAcceptanceComment = Effect.fnUntraced(function* ({
 	}
 
 	const store = yield* ClaStore;
-	const recorded = yield* store.recordIclaAcceptance({
+	const recorded = yield* store.recordAcceptance({
 		repoId: job.repoId,
 		claSha256: agreement.sha256,
 		claText: agreement.text,
@@ -278,7 +278,7 @@ const processPullRequestJob = Effect.fn('processPullRequestJob')(function* (job:
 		existingComments,
 		freshComment,
 	});
-	const { coverage, cclas } = yield* store.loadCoverage({
+	const coverage = yield* store.loadCoverage({
 		repoId: job.repoId,
 		claSha256: agreement.sha256,
 		userIds: [...HashMap.keys(summary.authors)],
@@ -289,7 +289,6 @@ const processPullRequestJob = Effect.fn('processPullRequestJob')(function* (job:
 		summary,
 		comments: mergeComment(existingComments, freshComment),
 		coverage,
-		cclas,
 		repo: job.repo,
 		repoId: job.repoId,
 		agreement,

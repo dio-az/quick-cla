@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { DateTime, HashSet, Option } from 'effect';
+import { DateTime, Option } from 'effect';
 import {
 	ACCEPTANCE_PHRASE,
 	COMMENT_MARKER,
-	cclaScope,
 	collectAuthors,
-	coveredByCcla,
 	evaluate,
 	hasActiveGrant,
 	isAcceptanceComment,
@@ -14,7 +12,7 @@ import {
 	projectEvents,
 	repoScope,
 } from './cla.ts';
-import type { CclaRecord, ClaEvent, Commit, CommitAuthor, IssueComment } from './model.ts';
+import type { ClaEvent, Commit, CommitUser, IssueComment } from './model.ts';
 
 const REPO = 'example/repo';
 const REPO_ID = 1001;
@@ -26,21 +24,12 @@ const utc = (iso: string) => DateTime.makeUnsafe(iso);
 interface AuthorSpec {
 	readonly uid?: number;
 	readonly login?: string;
-	readonly type?: string;
-	readonly email?: string;
 }
 
-const ALICE: AuthorSpec = { uid: 42, login: 'alice', email: 'alice@example.com' };
+const ALICE: AuthorSpec = { uid: 42, login: 'alice' };
 
-const commitAuthor = ({
-	uid,
-	login = '',
-	type = 'User',
-	email = '',
-}: AuthorSpec): CommitAuthor => ({
-	email,
-	user: uid === undefined ? Option.none() : Option.some({ id: uid, login, type }),
-});
+const commitUser = ({ uid, login = '' }: AuthorSpec): Option.Option<CommitUser> =>
+	uid === undefined ? Option.none() : Option.some({ id: uid, login });
 
 const commit = (
 	sha: string,
@@ -59,7 +48,7 @@ const commit = (
 	sha,
 	committedAt: utc(committedAt),
 	verifiedAuthorId: Option.fromUndefinedOr(verifiedAuthorId),
-	authors: [author, ...coAuthors].map(commitAuthor),
+	authors: [author, ...coAuthors].map(commitUser),
 	authorsTruncated: false,
 });
 
@@ -110,7 +99,6 @@ const runEval = ({
 		summary: collectAuthors(commits, Option.some(prAuthorId), parseAllowlist('owner')),
 		comments,
 		coverage: projectEvents(events),
-		cclas: [],
 		repo: REPO,
 		repoId,
 		agreement: { ref: CLA_REF, sha256: CLA_SHA },
@@ -159,77 +147,16 @@ describe('projectEvents', () => {
 	});
 
 	it('keeps scopes, users and agreements apart', () => {
+		const otherScope = repoScope(REPO_ID + 1);
 		const coverage = projectEvents([
 			event(1, 'granted', scope, 42),
-			event(2, 'granted', cclaScope('example-corp'), 101),
-			event(3, 'revoked', cclaScope('example-corp'), 102),
+			event(2, 'granted', otherScope, 101),
+			event(3, 'revoked', otherScope, 102),
 		]);
 		assert.equal(hasActiveGrant(coverage, scope, 42, CLA_SHA), true);
 		assert.equal(hasActiveGrant(coverage, scope, 101, CLA_SHA), false);
-		assert.equal(hasActiveGrant(coverage, cclaScope('example-corp'), 101, CLA_SHA), true);
+		assert.equal(hasActiveGrant(coverage, otherScope, 101, CLA_SHA), true);
 		assert.equal(hasActiveGrant(coverage, scope, 42, '2'.repeat(64)), false);
-	});
-});
-
-describe('coveredByCcla', () => {
-	const otherSha = '2'.repeat(64);
-	const ccla: CclaRecord = {
-		entity_slug: 'example-corp',
-		cla_sha256: CLA_SHA,
-		repositories: [REPO],
-		corporate_domains: ['example.ch', 'sub.example.ch'],
-	};
-	const coverage = projectEvents([
-		event(1, 'granted', cclaScope('example-corp'), 101),
-		event(2, 'granted', cclaScope('example-corp'), 101, otherSha),
-	]);
-	const check = ({
-		records = [ccla],
-		repo = REPO,
-		uid = 101,
-		emails = ['a@example.ch'],
-		claSha256 = CLA_SHA,
-	}: {
-		records?: ReadonlyArray<CclaRecord>;
-		repo?: string;
-		uid?: number;
-		emails?: ReadonlyArray<string>;
-		claSha256?: string;
-	} = {}) =>
-		coveredByCcla({ cclas: records, coverage, repo, claSha256 })({
-			userId: uid,
-			emails: HashSet.fromIterable(emails),
-		});
-
-	it('covers an active member whose emails all use corporate domains', () => {
-		assert.equal(check(), true);
-		assert.equal(check({ emails: ['a@sub.example.ch', 'b@example.ch'] }), true);
-	});
-
-	it('covers any repository for a wildcard record', () => {
-		assert.equal(check({ repo: 'example/other-repo' }), false);
-		assert.equal(
-			check({ records: [{ ...ccla, repositories: ['*'] }], repo: 'example/other-repo' }),
-			true,
-		);
-	});
-
-	it('requires the record to name the agreement being checked', () => {
-		// Member 101 holds a grant for otherSha too, so only the record's hash can refuse it.
-		assert.equal(check({ claSha256: otherSha }), false);
-	});
-
-	it('rejects non-members and foreign, empty or missing emails', () => {
-		assert.equal(check({ uid: 999 }), false);
-		for (const emails of [
-			['a@gmail.com'],
-			['a@example.ch', 'a@gmail.com'],
-			['a@example.ch', ''],
-			['@example.ch'],
-			[],
-		]) {
-			assert.equal(check({ emails }), false, JSON.stringify(emails));
-		}
 	});
 });
 
@@ -337,15 +264,10 @@ describe('evaluate', () => {
 	});
 
 	describe('exempt accounts', () => {
-		const renovate: AuthorSpec = {
-			uid: 2,
-			login: 'renovate[bot]',
-			type: 'Bot',
-			email: 'renovate[bot]@users.noreply.github.com',
-		};
-		const owner: AuthorSpec = { uid: 7, login: 'Owner', email: 'owner@example.com' };
+		const renovate: AuthorSpec = { uid: 2, login: 'renovate[bot]' };
+		const owner: AuthorSpec = { uid: 7, login: 'Owner' };
 
-		it('need proof when someone else pushes commits under their email', () => {
+		it('need proof when someone else pushes commits attributed to them', () => {
 			for (const author of [owner, renovate]) {
 				const result = runEval({
 					prAuthorId: 99,
@@ -362,13 +284,8 @@ describe('evaluate', () => {
 					commit('666666666666', {
 						verifiedAuthorId: 42,
 						coAuthors: [
-							{ uid: 43, login: 'bob', email: 'bob@example.com' },
-							{
-								uid: 98,
-								login: 'copilot-swe-agent[bot]',
-								type: 'Bot',
-								email: 'copilot@users.noreply.github.com',
-							},
+							{ uid: 43, login: 'bob' },
+							{ uid: 98, login: 'copilot-swe-agent[bot]' },
 						],
 					}),
 				],
@@ -393,43 +310,28 @@ describe('evaluate', () => {
 
 		it('when a commit author has no linked account', () => {
 			const result = runEval({
-				commits: [commit('555555555555', { author: { email: 'someone@example.com' } })],
+				commits: [commit('555555555555', { author: {}, coAuthors: [{}] })],
 			});
 			assert.equal(result.conclusion, 'action_required');
-			assert.match(bodyOf(result), /555555555555 {2}someone@example\.com/);
+			assert.match(bodyOf(result), /\n555555555555\n/);
 		});
 	});
 
 	describe('rendering limits', () => {
-		it('strips backticks and line breaks from unlinked emails and caps their length', () => {
-			const email = `evil\`\`\`\r\n${'x'.repeat(200)}@victim.com`;
-			const body = bodyOf(
-				runEval({ commits: [commit('555555555555', { author: { email } })] }),
-			);
-			assert.match(body, /555555555555 {2}evil {5}x+\n/);
-			assert.doesNotMatch(body, /x{116}/);
-		});
-
 		it('lists at most 20 unlinked commits', () => {
 			const commits = Array.from({ length: 21 }, (_, i) =>
-				commit(`sha${String(i).padStart(9, '0')}`, {
-					author: { email: `user${i}@example.com` },
-				}),
+				commit(`sha${String(i).padStart(9, '0')}`, { author: {} }),
 			);
 			const body = bodyOf(runEval({ expectedCommitCount: 21, commits }));
-			assert.ok(body.includes('user19@example.com'));
-			assert.ok(!body.includes('user20@example.com'));
+			assert.ok(body.includes('sha000000019'));
+			assert.ok(!body.includes('sha000000020'));
 			assert.ok(body.includes('... and 1 more'));
 		});
 
 		it('mentions at most 50 pending authors', () => {
 			const commits = Array.from({ length: 51 }, (_, i) =>
 				commit(`sha${String(i).padStart(9, '0')}`, {
-					author: {
-						uid: 1000 + i,
-						login: `user${String(i).padStart(2, '0')}`,
-						email: `u${i}@example.com`,
-					},
+					author: { uid: 1000 + i, login: `user${String(i).padStart(2, '0')}` },
 				}),
 			);
 			const body = bodyOf(runEval({ expectedCommitCount: 51, commits }));
