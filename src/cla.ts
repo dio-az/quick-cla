@@ -14,15 +14,16 @@ import {
 	flow,
 	pipe,
 } from 'effect';
-import type {
-	Agreement,
-	CheckConclusion,
-	ClaEvent,
-	Commit,
-	CommitUser,
-	GitHubUser,
-	IssueComment,
-	PullRequest,
+import {
+	type Agreement,
+	type CheckConclusion,
+	type ClaEvent,
+	type Commit,
+	type CommitUser,
+	type GitHubUser,
+	type IssueComment,
+	type PullRequest,
+	decodePositiveInt,
 } from './model.ts';
 
 const BOT_LOGIN = 'quick-cla[bot]';
@@ -58,9 +59,8 @@ export type CommentAction = Data.TaggedEnum<{
 export const CommentAction = Data.taggedEnum<CommentAction>();
 
 // GitHub returns `[bot]` and `quick-cla[bot]` in lowercase.
-const isBotLogin = (login: string) => login.endsWith('[bot]');
 export const isBot = (user: Pick<GitHubUser, 'type' | 'login'>) =>
-	user.type === 'Bot' || isBotLogin(user.login);
+	user.type === 'Bot' || user.login.endsWith('[bot]');
 export const isOwnBot = (user: Pick<GitHubUser, 'login'>) => user.login === BOT_LOGIN;
 export const isOpen = (item: { readonly state: string }) => item.state === 'open';
 
@@ -79,8 +79,8 @@ const grantKey = (scope: string, uid: number, sha: string): GrantKey => [scope, 
 
 export const parseAllowlist = flow(
 	Str.split(','),
-	Arr.map(flow(Str.trim, Str.toLowerCase)),
-	Arr.filter(Str.isNonEmpty),
+	Arr.map((s) => decodePositiveInt(s)),
+	Arr.getSomes,
 	HashSet.fromIterable,
 );
 
@@ -145,12 +145,13 @@ const toAuthorInfo = (
 export const collectAuthors = (
 	commits: ReadonlyArray<Commit>,
 	prAuthorId: Option.Option<number>,
-	allowlist: HashSet.HashSet<string>,
+	allowlist: HashSet.HashSet<number>,
 ): AuthorSummary => {
-	// Anyone can put an exempt account's email on a commit, so an exempt git author needs proof of
-	// authorship. An exempt co-author is skipped, since the git author still answers for the commit.
+	// Anyone can put an allowlisted account's email on a commit, so an allowlisted git author needs
+	// proof of authorship. Quick CLA skips an allowlisted co-author because the git author still
+	// answers for the commit.
 	const isExempt = (r: LinkedRow) =>
-		(isBotLogin(r.user.login) || HashSet.has(allowlist, r.user.login.toLowerCase())) &&
+		HashSet.has(allowlist, r.user.id) &&
 		(!r.isGitAuthor || hasAuthorshipProof(r.commit, r.user.id, prAuthorId));
 	const [linked, unlinked] = Arr.partition(authorRows(commits), (r) =>
 		Option.match(r.user, {

@@ -897,29 +897,15 @@ describe('pull request check', () => {
 		}
 	});
 
-	it('passes a bot PR without a status comment', async () => {
-		const mock = createMockGitHub({
-			pr: restPullRequest({ uid: 2, login: 'renovate[bot]' }),
-			commits: [
-				graphQLCommit({
-					uid: 2,
-					login: 'renovate[bot]',
-				}),
-			],
-		});
-		await dispatchWebhook(pullRequestEvent(), createMemoryD1().db, mock.fetchFn);
-		assert.equal(mock.postedComments.length, 0);
-		assert.equal(mock.checkRuns[0]!.conclusion, 'success');
-	});
-
-	it('exempts the logins in ALLOWLIST', async () => {
+	it('exempts the numeric user IDs in ALLOWLIST', async () => {
 		const mock = createMockGitHub({
 			pr: restPullRequest({ uid: 7, login: 'Owner' }),
 			commits: [graphQLCommit({ uid: 7, login: 'Owner' })],
 		});
 		await dispatchWebhook(pullRequestEvent(), createMemoryD1().db, mock.fetchFn, {
-			ALLOWLIST: ' oWnEr , other ',
+			ALLOWLIST: ' 7 , 99 ',
 		});
+		assert.equal(mock.postedComments.length, 0);
 		assert.equal(mock.checkRuns[0]!.conclusion, 'success');
 	});
 

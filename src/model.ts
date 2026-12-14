@@ -1,5 +1,10 @@
 import { type DateTime, Effect, Option, Schema, SchemaGetter, SchemaTransformation } from 'effect';
 
+const PositiveIntFromString = Schema.FiniteFromString.pipe(
+	Schema.check(Schema.isInt(), Schema.isGreaterThan(0)),
+);
+export const decodePositiveInt = Schema.decodeOption(PositiveIntFromString);
+
 export const NullishString = Schema.NullOr(Schema.String).pipe(
 	Schema.decodeTo(Schema.String, {
 		decode: SchemaGetter.transform((s) => s ?? ''),
@@ -39,7 +44,6 @@ export const IssueComment = Schema.Struct({
 });
 export type IssueComment = typeof IssueComment.Type;
 
-// GraphQL commit authors carry no account type, so only the login marks a bot.
 export type CommitUser = Pick<GitHubUser, 'id' | 'login'>;
 
 export interface Commit {

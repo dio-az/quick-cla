@@ -9,6 +9,7 @@ import {
 	NullishString,
 	checkPullRequest,
 	checkRepo,
+	decodePositiveInt,
 } from './model.ts';
 import { JobQueue } from './queue.ts';
 
@@ -19,12 +20,6 @@ const WebhookSecret = Config.schema(
 	Schema.Redacted(Schema.NonEmptyString),
 	'GITHUB_WEBHOOK_SECRET',
 );
-
-const PullRequestNumberFromString = Schema.String.pipe(
-	Schema.check(Schema.isPattern(/^[1-9]\d*$/)),
-	Schema.decodeTo(Schema.FiniteFromString.pipe(Schema.check(Schema.isInt()))),
-);
-const decodePullRequestNumberFromString = Schema.decodeOption(PullRequestNumberFromString);
 
 const WebhookRepo = Schema.Struct({ id: Schema.Int, full_name: Schema.String });
 
@@ -139,7 +134,7 @@ const parseJobs = Effect.fnUntraced(function* (
 		case 'check_run': {
 			const ev = yield* decodeCheckRunWebhook(rawJson);
 			if (ev.action !== 'rerequested' || ev.check_run.name !== CHECK_NAME) return [];
-			const prNumber = decodePullRequestNumberFromString(ev.check_run.external_id);
+			const prNumber = decodePositiveInt(ev.check_run.external_id);
 			if (Option.isNone(prNumber)) return [];
 			return [checkPullRequest(jobTarget(ev, deliveryId), prNumber.value)];
 		}

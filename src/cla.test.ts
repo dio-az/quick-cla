@@ -85,6 +85,7 @@ const runEval = ({
 	comments = [],
 	events = [],
 	repoId = REPO_ID,
+	allowlist = '',
 }: {
 	prAuthorId?: number;
 	expectedCommitCount?: number;
@@ -92,11 +93,12 @@ const runEval = ({
 	comments?: ReadonlyArray<IssueComment>;
 	events?: ReadonlyArray<ClaEvent>;
 	repoId?: number;
+	allowlist?: string;
 }) =>
 	evaluate({
 		pr: { commits: expectedCommitCount },
 		commitCount: commits.length,
-		summary: collectAuthors(commits, Option.some(prAuthorId), parseAllowlist('owner')),
+		summary: collectAuthors(commits, Option.some(prAuthorId), parseAllowlist(allowlist)),
 		comments,
 		coverage: projectEvents(events),
 		repo: REPO,
@@ -122,9 +124,12 @@ describe('isAcceptanceComment', () => {
 });
 
 describe('parseAllowlist', () => {
-	it('trims, lowercases and drops empty entries', () => {
-		const allowlist = parseAllowlist(' Owner ,, Bob ');
-		assert.deepEqual([...allowlist].sort(), ['bob', 'owner']);
+	it('parses positive GitHub user IDs and drops invalid entries', () => {
+		const allowlist = parseAllowlist(' 7 ,, 42 , owner , 0 , -5 , 1.5 ');
+		assert.deepEqual(
+			[...allowlist].sort((a, b) => a - b),
+			[7, 42],
+		);
 	});
 });
 
@@ -263,37 +268,35 @@ describe('evaluate', () => {
 		});
 	});
 
-	describe('exempt accounts', () => {
-		const renovate: AuthorSpec = { uid: 2, login: 'renovate[bot]' };
+	describe('allowlisted accounts', () => {
 		const owner: AuthorSpec = { uid: 7, login: 'Owner' };
+		const renovate: AuthorSpec = { uid: 2, login: 'renovate[bot]' };
+		const dependabot: AuthorSpec = { uid: 43, login: 'dependabot[bot]' };
 
-		it('need proof when someone else pushes commits attributed to them', () => {
-			for (const author of [owner, renovate]) {
-				const result = runEval({
-					prAuthorId: 99,
-					commits: [commit('999999999999', { author })],
-				});
-				assert.equal(result.conclusion, 'action_required', author.login);
-				assert.ok(bodyOf(result).includes(`@${author.login}`), author.login);
-			}
+		it('need proof on unverified third-party commits', () => {
+			const result = runEval({
+				prAuthorId: 99,
+				allowlist: '7',
+				commits: [commit('999999999999', { author: owner })],
+			});
+			assert.equal(result.conclusion, 'action_required');
+			assert.ok(bodyOf(result).includes('@Owner'));
 		});
 
-		it('skip exempt co-authors and keep human ones', () => {
+		it('skip allowlisted co-authors and still require coverage for unallowlisted bots', () => {
 			const result = runEval({
+				allowlist: '7, 2',
 				commits: [
 					commit('666666666666', {
 						verifiedAuthorId: 42,
-						coAuthors: [
-							{ uid: 43, login: 'bob' },
-							{ uid: 98, login: 'copilot-swe-agent[bot]' },
-						],
+						coAuthors: [dependabot, renovate],
 					}),
 				],
 				events: [aliceGrant],
 			});
 			assert.equal(result.conclusion, 'action_required');
-			assert.match(bodyOf(result), /\*\*Pending acceptance:\*\* @bob\n/);
-			assert.doesNotMatch(bodyOf(result), /copilot/);
+			assert.match(bodyOf(result), /\*\*Pending acceptance:\*\* @dependabot\[bot\]\n/);
+			assert.doesNotMatch(bodyOf(result), /renovate/);
 		});
 	});
 
