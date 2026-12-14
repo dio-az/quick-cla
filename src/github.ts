@@ -50,6 +50,7 @@ const PULL_REQUEST_COMMITS_QUERY = `
 query($owner: String!, $name: String!, $pr: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $pr) {
+      headRefOid
       commits(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
         nodes {
@@ -131,7 +132,10 @@ const GraphQLCommitsResponse = Schema.Struct({
 			repository: Schema.OptionFromNullOr(
 				Schema.Struct({
 					pullRequest: Schema.OptionFromNullOr(
-						Schema.Struct({ commits: GraphQLCommitsConnection }),
+						Schema.Struct({
+							headRefOid: Schema.String,
+							commits: GraphQLCommitsConnection,
+						}),
 					),
 				}),
 			),
@@ -280,10 +284,9 @@ const parseCommitsPage = Effect.fnUntraced(function* (
 	if (errors.length > 0) {
 		return yield* new GitHubGraphQLError({ message: errors.map((e) => e.message).join('; ') });
 	}
-	const { nodes, pageInfo } = yield* res.data.pipe(
+	const { headRefOid, commits } = yield* res.data.pipe(
 		Option.flatMap((d) => d.repository),
 		Option.flatMap((r) => r.pullRequest),
-		Option.map((p) => p.commits),
 		Effect.fromOption(
 			() =>
 				new GitHubGraphQLError({
@@ -291,13 +294,14 @@ const parseCommitsPage = Effect.fnUntraced(function* (
 				}),
 		),
 	);
+	const { nodes, pageInfo } = commits;
 	if (pageInfo.hasNextPage && Option.isNone(pageInfo.endCursor)) {
 		return yield* new GitHubGraphQLError({
 			message: `Missing endCursor while paginating commits for ${repo}#${prNumber}`,
 		});
 	}
 	const next = pageInfo.hasNextPage ? pageInfo.endCursor : Option.none();
-	return [nodes.map(toCommit), next] as const;
+	return [[{ headRefOid, commits: nodes.map(toCommit) }], next] as const;
 });
 
 const makeRepoClient = (authed: HttpClient.HttpClient, repo: string) => {
@@ -311,7 +315,7 @@ const makeRepoClient = (authed: HttpClient.HttpClient, repo: string) => {
 			Effect.map((c) => c.html_url),
 		);
 
-	const listCommits = (prNumber: number) =>
+	const listCommitPages = (prNumber: number) =>
 		Stream.paginate(null, (after: string | null) =>
 			HttpClientRequest.post('/graphql').pipe(
 				HttpClientRequest.bodyJsonUnsafe({
@@ -354,7 +358,7 @@ const makeRepoClient = (authed: HttpClient.HttpClient, repo: string) => {
 				{ urlParams: { ref }, headers: { Accept: 'application/vnd.github.raw+json' } },
 			),
 
-		listCommits,
+		listCommitPages,
 		// GitHub lists only open pull requests by default.
 		listOpenPullRequestNumbers: () =>
 			paginate(authed, `/repos/${repo}/pulls`, decodePullRequestNumbers).pipe(
@@ -409,6 +413,7 @@ export class GitHub extends Context.Service<GitHub>()('@dio-az/quick-cla/github'
 		const appKey = yield* importAppKey(privateKey);
 		const rawClient = yield* HttpClient.HttpClient;
 		// Per-request headers win over these defaults, so getRawFile can override Accept.
+		// Pre-reading arrayBuffer before timeout bounds both headers and body reads in one budget.
 		const base = rawClient.pipe(
 			HttpClient.mapRequest(
 				flow(
@@ -418,8 +423,9 @@ export class GitHub extends Context.Service<GitHub>()('@dio-az/quick-cla/github'
 					),
 				),
 			),
-			HttpClient.timeout(HTTP_TIMEOUT),
 			HttpClient.filterStatusOk,
+			HttpClient.tap((res) => Effect.asVoid(res.arrayBuffer)),
+			HttpClient.timeout(HTTP_TIMEOUT),
 		);
 
 		const forInstallation = Effect.fn('GitHub.forInstallation')(function* ({

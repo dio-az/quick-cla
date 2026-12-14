@@ -247,11 +247,18 @@ const graphQLCommit = ({
 const graphQLPage = (
 	nodes: ReadonlyArray<unknown>,
 	endCursor: string | null = null,
-	pageInfo = { hasNextPage: endCursor !== null, endCursor },
+	{
+		pageInfo = { hasNextPage: endCursor !== null, endCursor },
+		headRefOid = HEAD_SHA,
+	}: {
+		pageInfo?: { hasNextPage: boolean; endCursor: string | null };
+		headRefOid?: string;
+	} = {},
 ) => ({
 	data: {
 		repository: {
 			pullRequest: {
+				headRefOid,
 				commits: { pageInfo, nodes },
 			},
 		},
@@ -275,6 +282,7 @@ const createMockGitHub = ({
 	pullsLinkOrigin = 'https://api.github.com',
 	commits = [graphQLCommit()] as ReadonlyArray<unknown>,
 	graphQLPageSize = 100,
+	graphQLHeadRefOids = undefined as ReadonlyArray<string> | undefined,
 	graphQLBody = undefined as unknown,
 	comments: seedComments = [] as ReadonlyArray<RestComment>,
 	unlistedComments = [] as ReadonlyArray<RestComment>,
@@ -319,6 +327,11 @@ const createMockGitHub = ({
 		if (method === 'POST' && /^\/app\/installations\/10\/access_tokens$/.test(u.pathname)) {
 			assert.match(headers.get('authorization') ?? '', /^Bearer ey/);
 			assert.deepEqual(body.repository_ids, [REPO.id]);
+			assert.deepEqual(body.permissions, {
+				checks: 'write',
+				contents: 'read',
+				pull_requests: 'write',
+			});
 			return jsonRes({ token: 'tok_test' }, 201);
 		}
 		assert.equal(headers.get('authorization'), 'Bearer tok_test');
@@ -326,12 +339,16 @@ const createMockGitHub = ({
 		if (method === 'POST' && u.pathname === '/graphql') {
 			const { owner, name, pr: prNumber, after } = body.variables;
 			assert.deepEqual([owner, name, prNumber], ['example', REPO.name, pr.number]);
+			const pageIndex = graphQLCursors.length;
 			graphQLCursors.push(after);
 			if (graphQLBody !== undefined) return jsonRes(graphQLBody);
 			const start = after === null ? 0 : Number(after);
 			const end = start + graphQLPageSize;
+			const headRefOid = graphQLHeadRefOids?.[pageIndex] ?? pr.head.sha;
 			return jsonRes(
-				graphQLPage(commits.slice(start, end), end < commits.length ? String(end) : null),
+				graphQLPage(commits.slice(start, end), end < commits.length ? String(end) : null, {
+					headRefOid,
+				}),
 			);
 		}
 		if (method === 'GET' && u.pathname === `${REPO_PATH}/pulls/${pr.number}`) {
@@ -783,14 +800,33 @@ describe('pull request check', () => {
 		assert.match(mock.postedComments[0]!.body, /\*\*Pending acceptance:\*\* @bob\n/);
 	});
 
+	it('retries when the PR head moves between GraphQL commit pages', async () => {
+		const { db, raw } = createMemoryD1();
+		grantAlice(raw);
+		const mock = createMockGitHub({
+			pr: restPullRequest({ commits: 2 }),
+			graphQLPageSize: 1,
+			graphQLHeadRefOids: ['other_head_sha', HEAD_SHA],
+			commits: [
+				graphQLCommit({ sha: '000000000001', signature: signedBy(42) }),
+				graphQLCommit({ sha: HEAD_SHA, signature: signedBy(42) }),
+			],
+		});
+		const { acked, retried } = await dispatchWebhook(pullRequestEvent(), db, mock.fetchFn);
+		assert.deepEqual([acked, retried], [[], ['msg-1']]);
+		assert.equal(mock.checkRuns.length, 0);
+	});
+
 	it('retries when GraphQL reports an error, no pull request or no cursor', async (t) => {
 		const page = graphQLPage([graphQLCommit()]);
 		const cases: ReadonlyArray<readonly [string, unknown]> = [
-			['errors alongside data', { ...page, errors: [{ message: 'Something went wrong' }] }],
+			['errors alongside data', { ...page, errors: [{ message: 'rate limited' }] }],
 			['no pull request', { data: { repository: { pullRequest: null } } }],
 			[
 				'next page without a cursor',
-				graphQLPage([graphQLCommit()], null, { hasNextPage: true, endCursor: null }),
+				graphQLPage([graphQLCommit()], null, {
+					pageInfo: { hasNextPage: true, endCursor: null },
+				}),
 			],
 		];
 		for (const [name, graphQLBody] of cases) {
@@ -927,39 +963,25 @@ describe('pull request check', () => {
 		assert.equal(sha256Hex(stored.content), sha256Hex(bomBytes));
 	});
 
-	describe('when the head moves between reading the PR and listing its commits', () => {
-		const raced = (comments: ReadonlyArray<RestComment> = []) =>
-			createMockGitHub({
-				pr: restPullRequest({ sha: 'older_head_sha' }),
-				commits: [graphQLCommit({ sha: 'newer_head_sha' })],
-				comments,
-			});
-
-		it('skips a PR job, since the push queues its own', async () => {
-			const mock = raced();
-			const { acked, retried } = await dispatchWebhook(
-				pullRequestEvent(),
-				createMemoryD1().db,
-				mock.fetchFn,
-			);
-			assert.deepEqual([acked, retried], [['msg-1'], []]);
-			assert.equal(mock.checkRuns.length, 0);
+	it('retries when the head moves between reading the PR and listing its commits', async () => {
+		const mock = createMockGitHub({
+			pr: restPullRequest({ sha: 'older_head_sha' }),
+			graphQLHeadRefOids: ['newer_head_sha'],
+			commits: [graphQLCommit({ sha: 'newer_head_sha' })],
+			comments: [restComment(701)],
 		});
-
-		it('retries a comment job to keep the acceptance', async () => {
-			const mock = raced([restComment(701)]);
-			const { acked, retried } = await dispatchWebhook(
-				issueCommentEvent(restComment(701)),
-				createMemoryD1().db,
-				mock.fetchFn,
-			);
-			assert.deepEqual([acked, retried], [[], ['msg-1']]);
-		});
+		const { acked, retried } = await dispatchWebhook(
+			issueCommentEvent(restComment(701)),
+			createMemoryD1().db,
+			mock.fetchFn,
+		);
+		assert.deepEqual([acked, retried], [[], ['msg-1']]);
+		assert.equal(mock.checkRuns.length, 0);
 	});
 
-	it('retries rate limits and transient errors, and drops permanent failures', async () => {
+	it('retries auth, rate limits and transient errors, and drops permanent failures', async () => {
 		const mock = createMockGitHub({ pr: restPullRequest({ number: 8 }) });
-		const failing = [403, 408, 429, 503, 404, 422];
+		const failing = [401, 403, 408, 429, 503, 404, 422];
 		const fetchFn: typeof globalThis.fetch = async (input, init) => {
 			const status = Number(String(input).match(/\/pulls\/(\d{3})$/)?.[1]);
 			return failing.includes(status)
@@ -970,8 +992,8 @@ describe('pull request check', () => {
 			[...failing, 8].map((n) => checkPullRequestJob(n)),
 		);
 		await handleQueue(batch, baseEnv(createMemoryD1().db), fetchFn);
-		assert.deepEqual(retried, ['msg-1', 'msg-2', 'msg-3', 'msg-4']);
-		assert.deepEqual(acked, ['msg-5', 'msg-6', 'msg-7']);
+		assert.deepEqual(retried, ['msg-1', 'msg-2', 'msg-3', 'msg-4', 'msg-5']);
+		assert.deepEqual(acked, ['msg-6', 'msg-7', 'msg-8']);
 		assert.equal(mock.checkRuns.length, 1);
 	});
 

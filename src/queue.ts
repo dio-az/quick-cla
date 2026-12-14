@@ -52,7 +52,6 @@ const SkipReason = Schema.Literals([
 	'not_an_author',
 	'not_an_acceptance',
 	'cla_changed',
-	'head_changed',
 ]);
 type SkipReason = typeof SkipReason.Type;
 
@@ -242,9 +241,9 @@ const processPullRequestJob = Effect.fn('processPullRequestJob')(function* (job:
 		.pipe(Effect.filterOrFail(isOpen, () => skip('pr_closed')));
 	const agreement = yield* readAgreement(gh, pr.base.repo.default_branch);
 
-	const [commits, existingComments, freshComment] = yield* Effect.all(
+	const [commitPages, existingComments, freshComment] = yield* Effect.all(
 		[
-			gh.listCommits(job.prNumber),
+			gh.listCommitPages(job.prNumber),
 			gh.listComments(job.prNumber),
 			job.commentId.pipe(
 				Option.map((id) =>
@@ -256,13 +255,11 @@ const processPullRequestJob = Effect.fn('processPullRequestJob')(function* (job:
 		{ concurrency: 'unbounded' },
 	);
 
-	// The commits must end at the head SHA this check stamps. After a concurrent push, comment jobs
-	// retry to keep the acceptance; other jobs skip, since the push triggers its own evaluation.
-	if (
-		pr.commits <= commits.length &&
-		Option.exists(Arr.last(commits), (c) => c.sha !== pr.head.sha)
-	) {
-		return yield* Option.isSome(job.commentId) ? new HeadChangedError() : skip('head_changed');
+	const commits = commitPages.flatMap((page) => page.commits);
+	// Retry when the PR head moved between REST and GraphQL reads (or across GraphQL pages) so the
+	// check is never dropped on transient replica lag and signing comments are kept.
+	if (commitPages.some((page) => page.headRefOid !== pr.head.sha)) {
+		return yield* new HeadChangedError();
 	}
 
 	const summary = collectAuthors(
@@ -315,8 +312,15 @@ const isPermanentError = (err: unknown) => {
 		return false;
 	}
 	const status = err.reason.response.status;
-	// 403 and 429 are GitHub rate limits and 408 a timeout; any other 4xx would fail again.
-	return status >= 400 && status < 500 && status !== 403 && status !== 408 && status !== 429;
+	// Retry 401 (key rotation or clock skew), 403/429 (rate limits), and 408 (timeout).
+	return (
+		status >= 400 &&
+		status < 500 &&
+		status !== 401 &&
+		status !== 403 &&
+		status !== 408 &&
+		status !== 429
+	);
 };
 
 // Parallel GitHub reads can fail together, so a job is dropped only when every failure is permanent.
@@ -331,13 +335,7 @@ const retryLater = (msg: Message<unknown>) =>
 
 const handleMessage = Effect.fn('handleMessage')(
 	function* (msg: Message<unknown>) {
-		const decoded = yield* decodeJob(msg.body).pipe(
-			Effect.tapError((err) => Effect.logError('Dropped invalid CLA job', err)),
-			Effect.option,
-		);
-		if (Option.isNone(decoded)) return yield* ack(msg);
-		const job = decoded.value;
-
+		const job = yield* decodeJob(msg.body);
 		yield* processJob(job).pipe(
 			Effect.catchTag('SkipJob', ({ reason }) =>
 				Effect.logInfo('Skipped CLA job').pipe(Effect.annotateLogs({ reason })),
@@ -361,7 +359,13 @@ const handleMessage = Effect.fn('handleMessage')(
 			}),
 		);
 	},
-	(effect, msg) => effect.pipe(Effect.annotateLogs({ msgId: msg.id, attempt: msg.attempts })),
+	(effect, msg) =>
+		effect.pipe(
+			Effect.catchTag('SchemaError', () =>
+				Effect.logError('Dropped invalid CLA job').pipe(Effect.andThen(ack(msg))),
+			),
+			Effect.annotateLogs({ msgId: msg.id, attempt: msg.attempts }),
+		),
 );
 
 // max_concurrency: 1 plus this serial loop means each PR sees one job at a time.
