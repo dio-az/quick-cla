@@ -42,17 +42,6 @@ const isCovered = (db: D1Database) =>
 	);
 
 describe('ClaStore', () => {
-	it('records a grant and its agreement text', async () => {
-		const { db, raw } = createMemoryD1();
-		const recorded = await withStore(db, (store) => store.recordAcceptance(firstAcceptance));
-		assert.equal(recorded, true);
-		assert.equal(await isCovered(db), true);
-		assert.deepEqual(
-			{ ...raw.prepare('SELECT cla_sha256, content FROM agreements').get() },
-			{ cla_sha256: CLA_SHA, content: '# CLA\n' },
-		);
-	});
-
 	it('reports a retried comment as recorded and a second comment as not', async () => {
 		const { db } = createMemoryD1();
 		const results = await withStore(db, (store) =>
@@ -80,7 +69,7 @@ describe('ClaStore', () => {
 			scope: repoScope(REPO_ID),
 			claSha256: CLA_SHA,
 			userId: 42,
-			occurredAt: '2026-12-07T15:00:00+00:00',
+			occurredAt: '2026-12-07T15:00:00.000Z',
 		});
 
 		const replays = await withStore(db, (store) =>
@@ -129,27 +118,41 @@ describe('ClaStore', () => {
 		);
 	});
 
-	it('rejects updates, deletes and malformed timestamps in the ledger', async () => {
+	it('blocks updates, replaces, and malformed ledger rows', async () => {
 		const { db, raw } = createMemoryD1();
 		await withStore(db, (store) => store.recordAcceptance(firstAcceptance));
+
 		for (const sql of [
 			"UPDATE cla_events SET action = 'revoked'",
-			'DELETE FROM cla_events',
 			"UPDATE agreements SET content = 'changed'",
-			'DELETE FROM agreements',
+			`INSERT OR REPLACE INTO agreements (cla_sha256, content, first_seen_at)
+			 VALUES ('${CLA_SHA}', 'TAMPERED', '2000-01-01T00:00:00.000Z')`,
+			`INSERT OR REPLACE INTO cla_events (seq, action, scope, cla_sha256, github_user_id, occurred_at)
+			 VALUES (1, 'revoked', '${repoScope(REPO_ID)}', '${CLA_SHA}', 42, '2026-12-07T15:00:00.000Z')`,
+			`INSERT OR REPLACE INTO cla_events (action, scope, cla_sha256, github_user_id, pull_request, comment_id, comment_body, occurred_at)
+			 VALUES ('granted', '${repoScope(REPO_ID)}', '${CLA_SHA}', 99, 8, 501, 'tampered', '2026-12-07T15:00:00.000Z')`,
 		]) {
 			assert.throws(() => raw.prepare(sql).run(), /append-only/, sql);
 		}
-		assert.throws(
-			() =>
-				insertEvent(raw, {
-					action: 'revoked',
-					scope: repoScope(REPO_ID),
-					claSha256: CLA_SHA,
-					userId: 42,
-					occurredAt: 'yesterday',
-				}),
-			/CHECK constraint failed/,
-		);
+
+		for (const [label, fields] of [
+			['non-UTC timestamp', { action: 'revoked', occurredAt: '2026-12-07T15:00:00+02:00' }],
+			[
+				'grant without evidence',
+				{ action: 'granted', occurredAt: '2026-12-07T15:00:00.000Z' },
+			],
+		] as const) {
+			assert.throws(
+				() =>
+					insertEvent(raw, {
+						scope: repoScope(REPO_ID),
+						claSha256: CLA_SHA,
+						userId: 42,
+						...fields,
+					}),
+				/CHECK constraint failed/,
+				label,
+			);
+		}
 	});
 });

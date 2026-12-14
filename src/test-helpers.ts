@@ -16,6 +16,7 @@ interface BoundStatement {
 // batch() runs in one transaction, as in D1.
 export const createMemoryD1 = () => {
 	const raw = new DatabaseSync(':memory:');
+	raw.exec('PRAGMA foreign_keys = ON');
 	raw.exec(MIGRATION_SQL);
 
 	const db = {
@@ -50,7 +51,7 @@ export const createMemoryD1 = () => {
 	return { db, raw };
 };
 
-// An admin event inserted directly into D1.
+// Inserts an admin event directly into D1 and adds the referenced agreement if it is absent.
 export const insertEvent = (
 	raw: DatabaseSync,
 	{
@@ -59,17 +60,32 @@ export const insertEvent = (
 		claSha256,
 		userId,
 		occurredAt,
+		pullRequest = null,
+		commentId = null,
+		commentBody = null,
 	}: {
 		action: 'granted' | 'revoked';
 		scope: string;
 		claSha256: string;
 		userId: number;
 		occurredAt: string;
+		pullRequest?: number | null;
+		commentId?: number | null;
+		commentBody?: string | null;
 	},
-) =>
-	raw
+) => {
+	raw.prepare(
+		`INSERT INTO agreements (cla_sha256, content, first_seen_at)
+		 SELECT ?, ?, ?
+		 WHERE NOT EXISTS (SELECT 1 FROM agreements WHERE cla_sha256 = ?)`,
+	).run(claSha256, '# CLA\n', occurredAt, claSha256);
+	return raw
 		.prepare(
-			`INSERT INTO cla_events (action, scope, cla_sha256, github_user_id, occurred_at)
-				VALUES (?, ?, ?, ?, ?)`,
+			`INSERT INTO cla_events (
+					action, scope, cla_sha256, github_user_id,
+					pull_request, comment_id, comment_body, occurred_at
+				)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		)
-		.run(action, scope, claSha256, userId, occurredAt);
+		.run(action, scope, claSha256, userId, pullRequest, commentId, commentBody, occurredAt);
+};

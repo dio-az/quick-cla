@@ -429,7 +429,10 @@ const grantAlice = (raw: ReturnType<typeof createMemoryD1>['raw']) =>
 		scope: repoScope(REPO.id),
 		claSha256: CLA_SHA,
 		userId: 42,
-		occurredAt: '2026-12-07T12:00:00Z',
+		pullRequest: 1,
+		commentId: 100,
+		commentBody: ACCEPTANCE_PHRASE,
+		occurredAt: '2026-12-07T12:00:00.000Z',
 	});
 
 describe('webhook', () => {
@@ -614,14 +617,24 @@ describe('pull request check', () => {
 			{ ...raw.prepare('SELECT cla_sha256, content FROM agreements').get() },
 			{ cla_sha256: CLA_SHA, content: CLA_TEXT },
 		);
-		assert.deepEqual(
-			{
-				...raw
-					.prepare('SELECT github_user_id, comment_id, comment_body FROM cla_events')
-					.get(),
-			},
-			{ github_user_id: 42, comment_id: 501, comment_body: ACCEPTANCE_PHRASE },
-		);
+		const { recorded_at, ...storedEvent } = raw
+			.prepare(
+				'SELECT github_user_id, comment_id, comment_body, occurred_at, recorded_at FROM cla_events',
+			)
+			.get() as {
+			github_user_id: number;
+			comment_id: number;
+			comment_body: string;
+			occurred_at: string;
+			recorded_at: string;
+		};
+		assert.deepEqual(storedEvent, {
+			github_user_id: 42,
+			comment_id: 501,
+			comment_body: ACCEPTANCE_PHRASE,
+			occurred_at: '2026-12-07T14:32:10.000Z',
+		});
+		assert.match(recorded_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
 		assert.deepEqual(acceptMock.updatedCommentIds, [statusComment.id]);
 		assert.deepEqual(acceptMock.reactions, [{ id: 501, content: 'hooray' }]);
 		assert.equal(acceptMock.checkRuns[0]!.conclusion, 'success');
@@ -886,13 +899,7 @@ describe('pull request check', () => {
 
 	it('re-evaluates a covered author on check run and check suite re-runs', async (t) => {
 		const { db, raw } = createMemoryD1();
-		insertEvent(raw, {
-			action: 'granted',
-			scope: repoScope(REPO.id),
-			claSha256: CLA_SHA,
-			userId: 42,
-			occurredAt: '2026-12-07T14:50:00Z',
-		});
+		grantAlice(raw);
 		// A fork PR's check run lists no pull requests, so its PR number comes from external_id.
 		for (const [name, req] of [
 			['check run', checkRunEvent()],

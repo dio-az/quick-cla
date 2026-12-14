@@ -51,15 +51,11 @@ export class ClaStore extends Context.Service<ClaStore>()('@dio-az/quick-cla/sto
 				  AND scope = ${scope}
 				ORDER BY seq DESC
 				LIMIT 1`;
-			// The grant insert skips if the user's latest event is a grant or at least as recent, so a
-			// replayed old comment cannot undo a revocation. The result reports whether this comment's
-			// grant is the user's latest event, so a retried job repeats the follow-up work of its grant.
 			const [, , recorded] = yield* sql.batch([
-				sql`INSERT OR IGNORE INTO agreements ${sql.insert({
-					cla_sha256: input.claSha256,
-					content: input.claText,
-					first_seen_at: signedAtIso,
-				})}`,
+				sql`INSERT INTO agreements (cla_sha256, content, first_seen_at)
+					SELECT ${input.claSha256}, ${input.claText}, ${signedAtIso}
+					WHERE NOT EXISTS (SELECT 1 FROM agreements WHERE cla_sha256 = ${input.claSha256})`,
+				// Stop a replayed old comment from undoing a revocation.
 				sql`INSERT INTO cla_events (
 						action, scope, cla_sha256, github_user_id,
 						pull_request, comment_id, comment_body, occurred_at
@@ -72,7 +68,11 @@ export class ClaStore extends Context.Service<ClaStore>()('@dio-az/quick-cla/sto
 						WHERE latest.action = 'granted'
 						   OR unixepoch(latest.occurred_at, 'subsec') >= unixepoch(${signedAtIso}, 'subsec')
 					)
-					ON CONFLICT(scope, comment_id) WHERE comment_id IS NOT NULL DO NOTHING`,
+					AND NOT EXISTS (
+						SELECT 1 FROM cla_events
+						WHERE scope = ${scope} AND comment_id = ${input.commentId}
+					)`,
+				// Return true on retries of the same grant so follow-up work still runs.
 				sql`SELECT 1 FROM (${latestEvent}) latest
 					WHERE latest.action = 'granted' AND latest.comment_id = ${input.commentId}`,
 			]);
