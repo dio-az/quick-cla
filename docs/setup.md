@@ -1,21 +1,25 @@
 # Setup guide
 
-To run Quick CLA, you need Node.js 26, a Cloudflare account, and a domain on Cloudflare for your webhook.
+Each deployment runs one GitHub App with a Cloudflare Worker, queues, and D1 database serving every installed repository. Requires Node.js 26, a Cloudflare account, and a domain on Cloudflare for your webhook.
+
+> [!IMPORTANT]
+> This repository is configured for `quick-cla.dio-az.dev`. Before deploying your own instance, replace the D1 database ID, domain, `BOT_LOGIN`, `PRIVACY_NOTICE_URL`, and the `production` URL in `.github/workflows/main.yml`.
 
 ## 1. Create the database and queues
 
-Run `npm ci` to install the pinned Wrangler. Create the D1 database and two queues in the EU jurisdiction:
-
-> [!IMPORTANT]
-> Cloudflare sets the jurisdiction at creation. To change it later, create new resources.
+Install the pinned Wrangler and create the D1 database and queues:
 
 ```sh
-npx wrangler d1 create quick-cla --jurisdiction eu
-npx wrangler queues create quick-cla --jurisdiction eu
-npx wrangler queues create quick-cla-dlq --jurisdiction eu
+npm ci
+npx wrangler d1 create quick-cla
+npx wrangler queues create quick-cla
+npx wrangler queues create quick-cla-dlq
 ```
 
-Copy the database ID into `d1_databases[0].database_id` in `wrangler.jsonc`. Then create the tables:
+> [!IMPORTANT]
+> Cloudflare sets resource jurisdiction at creation. Pass `--jurisdiction <region>`, such as `eu`, to pin D1 and Queues to a region.
+
+Put the database ID in `d1_databases[0].database_id` in `wrangler.jsonc` and run the migrations:
 
 ```sh
 npm run db:migrate
@@ -23,46 +27,22 @@ npm run db:migrate
 
 ## 2. Create the GitHub App
 
-Open **Settings → Developer settings → GitHub Apps → New GitHub App**.
+Open **Settings → Developer settings → GitHub Apps → New GitHub App**:
 
-| Field                                   | Value                                                                                           |
-| --------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| GitHub App name                         | A unique name such as `Quick CLA`. Its slug (`quick-cla`) gives the bot login `quick-cla[bot]`. |
-| Homepage URL                            | <https://github.com/dio-az/quick-cla>                                                           |
-| Webhook → Active                        | Checked                                                                                         |
-| Webhook URL                             | `https://<your-domain>/webhook`                                                                 |
-| Webhook secret                          | A random value from `openssl rand -hex 32`                                                      |
-| Where can this GitHub App be installed? | Only on this account                                                                            |
+- **Webhook URL:** `https://<your-domain>/webhook` (active)
+- **Webhook secret:** random value (`openssl rand -hex 32`)
+- **Permissions:** Checks (`Read and write`), Contents (`Read-only`), Issues (`Read-only`), Pull requests (`Read and write`)
+- **Events:** Check run, Check suite, Issue comment, Pull request, Push
+- **Installation:** Only on this account
 
-Set these repository permissions:
+Note the Client ID, generate a private key (`.pem`), and install the app on the repositories you want checked.
 
-| Permission    | Access         | Used for                                                           |
-| ------------- | -------------- | ------------------------------------------------------------------ |
-| Checks        | Read and write | Post `CLA Accepted` and handle Re-run                              |
-| Contents      | Read-only      | Read `CLA.md` and its history, receive Push events                 |
-| Issues        | Read-only      | Receive Issue comment events                                       |
-| Pull requests | Read and write | Read commits and co-authors, post the status comment and reactions |
+## 3. Configure and deploy
 
-Select **Issue comment**, **Pull request**, and **Push**. GitHub automatically subscribes the app to **Check run** and **Check suite** when you grant Checks write access.
-
-After creating the app, note its Client ID, generate a private key, and download the `.pem` file. Under **Install App**, select the repositories you want to check. Quick CLA skips repositories without `CLA.md`.
-
-## 3. Configure and deploy the Worker
-
-Set `route.pattern` in `wrangler.jsonc` to your webhook domain. Keep `route.custom_domain` set to `true` so Wrangler binds the domain and provisions its TLS certificate. Replace or remove the bundled `ALLOWLIST` and `PRIVACY_CONTACT` values.
-
-| Binding or variable | Purpose                                                                                                                                                             |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DB`                | D1 database `quick-cla` for the ledger                                                                                                                              |
-| `QUEUE`             | Job queue `quick-cla`. Cloudflare retries retryable jobs up to 5 times before moving them to `quick-cla-dlq`. The Worker drops invalid jobs and permanent failures. |
-| `ALLOWLIST`         | Optional comma-separated GitHub logins. The same [exemption rules](../README.md#for-maintainers) apply as for bots.                                                 |
-| `PRIVACY_CONTACT`   | Optional contact in the status comment's privacy notice                                                                                                             |
-| `LOG_LEVEL`         | Optional minimum log level. Defaults to `Info`. Use `Debug` for troubleshooting, `Warn` for fewer messages, or `None` to disable logging.                           |
-
-> [!WARNING]
-> Before deploying, set `BOT_LOGIN` in `src/cla.ts` to `<your-app-slug>[bot]`. A mismatch prevents Quick CLA from finding its status comment. Update the privacy notice in the same file if its EU storage or retention terms differ from yours.
-
-Deploy and set the secrets:
+1. In `wrangler.jsonc`, set `route.pattern` to your domain (`custom_domain: true`).
+2. In `src/cla.ts`, set `BOT_LOGIN` to `<your-app-slug>[bot]` so Quick CLA finds its status comment.
+3. Replace or remove `PRIVACY_NOTICE_URL` in `wrangler.jsonc`.
+4. Deploy and set the three required secrets:
 
 ```sh
 npx wrangler deploy
@@ -71,99 +51,37 @@ npx wrangler secret put GITHUB_APP_PRIVATE_KEY < private-key.pem
 npx wrangler secret put GITHUB_WEBHOOK_SECRET
 ```
 
-| Secret                   | Value                                   |
-| ------------------------ | --------------------------------------- |
-| `GITHUB_APP_CLIENT_ID`   | Client ID from step 2                   |
-| `GITHUB_APP_PRIVATE_KEY` | App private key as PKCS#1 or PKCS#8 PEM |
-| `GITHUB_WEBHOOK_SECRET`  | The secret you set on the GitHub App    |
+Optional Worker variables in `wrangler.jsonc`:
 
-You can also set the secrets under the Worker's **Settings → Variables and Secrets** in Cloudflare.
+| Variable             | Purpose                                                                                           |
+| -------------------- | ------------------------------------------------------------------------------------------------- |
+| `ALLOWLIST`          | Comma-separated GitHub user IDs exempt under the [maintainer rules](../README.md#for-maintainers) |
+| `PRIVACY_NOTICE_URL` | Privacy notice URL linked from checks and replies                                                 |
+| `LOG_LEVEL`          | Minimum log level (defaults to `Info`)                                                            |
 
-The Check job runs `npm run check`. When it passes on a push to `main`, the Deploy job applies D1 migrations and deploys the Worker. Set the `production` environment URL in [`.github/workflows/main.yml`](../.github/workflows/main.yml) to your domain. Add these repository secrets:
+In the GitHub App's **Advanced → Recent Deliveries**, redeliver `ping` and expect a green delivery.
 
-- `CLOUDFLARE_API_TOKEN`: Edit access to Workers Scripts, D1, and Queues on the account, and Workers Routes and DNS on the zone.
-- `CLOUDFLARE_ACCOUNT_ID`: Your Cloudflare account ID.
-
-`POST /webhook` verifies GitHub's HMAC signature before sending jobs to the queue. The Worker returns `404` for other paths and `405` for other methods on `/webhook`. It serves no website, sets no cookies, and runs no OAuth flow.
-
-In the app's **Advanced → Recent Deliveries**, redeliver `ping`. Expect `200 OK` with `{"ok":true,"action":"pong"}`.
+For CI deploys via [`.github/workflows/main.yml`](../.github/workflows/main.yml), update the `production` environment URL and add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as secrets on the `production` environment.
 
 ## 4. Enable a repository
 
-1. After installing the app, push a UTF-8 `CLA.md` to the root of the default branch. Adding or editing the file triggers checks for all open pull requests.
+1. Add `CLA.md` to the root of the default branch. Quick CLA checks open pull requests when `CLA.md` is added or edited. If `CLA.md` was already present before installation, Quick CLA checks an open pull request on its next commit, edit, or reopen.
+2. Require `CLA Signed` in the repository's ruleset and pin its source to your Quick CLA app.
 
-   If `CLA.md` was already there, Quick CLA has not checked the open pull requests yet. Before you require `CLA Accepted`, edit a pull request's title, or close and reopen it, to check that pull request. To check them all at once, commit a change to `CLA.md`, which counts as a new agreement version.
+> [!IMPORTANT]
+> When `CLA.md` changes, earlier passing checks still satisfy the ruleset until the queued re-checks finish. Removing `CLA.md` or changing the default branch does not queue re-checks, and a required check that never reports blocks every merge.
 
-2. Under **Settings → Rules → Rulesets**, enable **Require status checks to pass** for the branches you protect. Add `CLA Accepted` and choose your Quick CLA app as its source.
+## Backups and limits
 
-> [!WARNING]
-> With **Any source**, another app or workflow can satisfy the rule with a check named `CLA Accepted`.
+- **Backups:** D1 Time Travel covers recent states within your plan's [recovery window](https://developers.cloudflare.com/d1/reference/time-travel/). Export snapshots with `npx wrangler d1 export quick-cla --remote --output=backup.sql`. Restoring an older backup brings back rows deleted after it was taken.
+- **Verified commits:** GitHub-verified commits signed with the author's key need no authorship confirmation. GitHub web-UI commits (`web-flow`, including **Update branch**) are signed by GitHub as committer, not the author's key, so they do not count as author-verified.
+- **PR-branch write access:** Quick CLA treats the pull request author as vouching for commits attributed to them on that pull request. Collaborators with push access to that branch can push commits attributed to the pull request author.
+- **Shared head SHA:** Pull requests with the same head SHA share one `CLA Signed` result, so the latest evaluation wins.
+- **Forks and merge queues:** Click **Re-run** on `CLA Signed` itself for fork pull requests. Quick CLA evaluates pull requests only, so do not require `CLA Signed` in a merge queue.
+- **Dead-letter queue:** Monitor webhook deliveries and `quick-cla-dlq`. **Re-run** re-evaluates a pull request but cannot record a signature. For a lost signing job, the contributor reposts the line.
 
-For verified upstream ports, an admin can use a ruleset bypass if original authors cannot accept your CLA.
+## Data handling
 
-To opt out, remove the required check before deleting `CLA.md`. Otherwise the ruleset waits for a check that Quick CLA no longer posts.
+While evaluating a pull request, Quick CLA reads GitHub user IDs, logins, commit signature metadata, and pull request comments. Status comments and check summaries publish check results, pending logins, and short commit IDs for unlinked authors. Ledger rows stay in D1 until removed manually (see [Provenance and audit](./audit.md)).
 
-## Corporate CLAs and revocations
-
-Keep signed corporate agreements private. D1 stores their metadata and membership events.
-
-> [!CAUTION]
-> Use non-empty strings for every entry in `repositories_json` and `corporate_domains_json`. Invalid entries stop checks that load that CLA version until you fix the row.
-
-1. Hash the CLA and the signed PDF:
-   ```sh
-   shasum -a 256 CLA.md executed-agreement.pdf
-   ```
-2. Add the agreement to `ccla_records`. Use `repositories_json = '["*"]'` only if the signed agreement covers every repository that uses this `CLA.md`.
-   ```sh
-   npx wrangler d1 execute quick-cla --remote --command "
-     INSERT INTO ccla_records (
-       entity_slug, entity_name, cla_sha256, document_sha256,
-       repositories_json, corporate_domains_json
-     ) VALUES (
-       'example-corp', 'Example Corp', '<cla_sha256>', '<document_sha256>',
-       '[\"<owner>/<repo>\"]', '[\"example.com\"]'
-     );
-   "
-   ```
-3. Grant or revoke membership by appending a row to `cla_events`:
-
-   ```sh
-   npx wrangler d1 execute quick-cla --remote --command "
-     INSERT INTO cla_events (
-       action, scope, cla_sha256, github_user_id, occurred_at
-     ) VALUES (
-       'granted', 'ccla:example-corp', '<cla_sha256>', 12345678, '2026-12-07T00:00:00Z'
-     );
-   "
-   ```
-
-   Use `'revoked'` when a member leaves. For an individual revocation, use `'revoked'` with `scope = 'repo:<repository-id>'`. Get the ID with `gh api repos/<owner>/<repo> --jq .id`.
-
-   Write `occurred_at` in UTC ISO 8601 ending in `Z`. SQLite rejects timestamps that `unixepoch(..., 'subsec')` cannot parse, but accepts offsets and date-only values too.
-
-4. After a manual change, click **Re-run** on `CLA Accepted` for each affected open pull request. Revocation ends the grant for open pull requests on re-evaluation and for future pull requests. The earlier grant stays in the ledger.
-
-## Known limits
-
-- Require signed commits to reduce the risk of backdating. `CLA Accepted` compares the authorship confirmation time with the commit's committer date, not the push time. A backdated commit can pass that comparison.
-- Pull requests with the same head SHA share the latest `CLA Accepted` result, even if they target different branches.
-- For a fork pull request, click **Re-run** on `CLA Accepted` itself. GitHub omits pull request numbers from **Re-run all** for forks.
-- Do not require `CLA Accepted` in a merge queue. Quick CLA does not check merge queue entries, so the queue waits for a result that never arrives.
-- After a repository rename, update the `ccla_records` rows if the signed agreements still cover the repository. Individual grants follow the repository ID.
-
-## Data protection
-
-An acceptance record stores the numeric GitHub user ID, repository ID, pull request number, comment ID, acceptance text, timestamp, and CLA hash. It stores no email address, real name, IP address, or login. In GitHub, the status comment and check summary display pending logins and unlinked commit emails. The privacy notice shows `PRIVACY_CONTACT` if set.
-
-Cloudflare acts as the processor under its [Data Processing Addendum](https://www.cloudflare.com/cloudflare-customer-dpa/). D1 and the queues use the jurisdiction you chose at creation (the EU in this guide).
-
-The operator is the data controller. For an operator based in the EU, [GDPR](https://eur-lex.europa.eu/eli/reg/2016/679/oj) Art. 6(1)(b) is the basis for recording acceptances for merged contributions. Art. 17(3)(e) permits retention after an erasure request when needed for legal claims. The operator keeps proof while the project uses the contribution and for 3 years after. Quick CLA does not delete records automatically.
-
-### Backups
-
-D1 Time Travel can restore an earlier state. Export regularly and store the backup privately. D1 blocks queries during export, so run it at a quiet time to limit job retries.
-
-```sh
-npx wrangler d1 export quick-cla --remote --output=backup.sql
-```
+Worker execution, logs, and traces run globally even when D1 and Queues use `--jurisdiction`.

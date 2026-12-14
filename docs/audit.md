@@ -1,34 +1,22 @@
-# Ledger and audit
+# Provenance and audit
 
-To audit a past pull request, combine the ledger's grants and revocations with GitHub's records and, for corporate coverage, the signed agreement and its historical scope.
+Quick CLA stores signatures in an append-only D1 ledger (`cla_events`) linked to `CLA.md` snapshots (`agreements`). See [`migrations/`](../migrations/) for the SQL schema.
 
-## Tables
+## Chain of evidence
 
-[`migrations/0001_init.sql`](../migrations/0001_init.sql) defines the tables. SQLite triggers reject updates and deletes on `agreements` and `cla_events`.
+- **Pinned agreement text:** Quick CLA reads `CLA.md` from the latest default-branch commit that touched it, hashes the raw bytes with SHA-256, and links to that commit in the status comment. On the first signature for a hash, Quick CLA snapshots the exact `CLA.md` text in `agreements`.
+- **Explicit signature:** Quick CLA records a `granted` row only from a new, unedited personal comment by a listed, non-exempt author on an open pull request, ignoring bots and GitHub Apps. The comment must match the full SHA-256 signing phrase.
+- **Permanent IDs:** Quick CLA stores each event under `scope` (`repo:<repository ID>`) and `github_user_id`, so signatures survive account and repository renames or transfers. Each `granted` row also records `pull_request`, `comment_id`, trimmed `comment_body`, `occurred_at`, and `recorded_at`.
+- **Third-party commits:** For unverified commits in another author's pull request, the attributed author must push GitHub-verified commits or post an unedited personal confirmation naming the current head commit. Signing does not confirm authorship.
 
-### `agreements`
+## Grant resolution
 
-When Quick CLA records an individual acceptance, it saves the `CLA.md` text as `content`, keyed by its lowercase hex SHA-256 (`cla_sha256`). `first_seen_at` holds that comment's timestamp for the first snapshot of that hash. A corporate record alone does not add a snapshot. To verify a snapshot, hash its `content` and compare the result with `cla_sha256`.
+`cla_events` is append-only. Triggers block `UPDATE` and `INSERT OR REPLACE` on `agreements` and `cla_events`, leaving `DELETE` for manual erasure. Manual revocations append a `'revoked'` row stamped with the current UTC time rather than altering earlier grants. Because writing directly to D1 queues no check, operators must also re-run affected open pull requests. For each `(scope, github_user_id, cla_sha256)`, the highest `seq` determines active coverage.
 
-### `cla_events`
+## Auditing a past pull request
 
-Each row has a sequence number (`seq`), an `action` (`granted` or `revoked`), a `scope`, a numeric `github_user_id`, a `cla_sha256`, and an `occurred_at` timestamp. The scope is `repo:<repository-id>` for an individual CLA or `ccla:<entity-slug>` for corporate membership. `gh api repositories/<repository-id> --jq .full_name` prints a repository's current name. An individual acceptance also stores `pull_request`, `comment_id`, and `comment_body`, which lead back to the original comment if it still exists on GitHub.
+To verify signatures for a past pull request, combine:
 
-### `ccla_records`
-
-Each company has one row keyed by `entity_slug`, with `entity_name`, `cla_sha256`, the signed PDF's `document_sha256`, `repositories_json`, and `corporate_domains_json`. When you update a row, keep earlier signed PDFs and their historical repository and domain lists.
-
-## How grants apply
-
-For each `(scope, github_user_id, cla_sha256)`, the row with the highest `seq` determines whether the grant is active. To estimate past coverage, keep the rows whose `unixepoch(occurred_at, 'subsec')` falls at or before the cutoff, then replay them in `seq` order. Acceptance rows use the comment's creation time. Manual rows use operator-supplied timestamps.
-
-Quick CLA records an individual grant from a personal acceptance comment by a listed, non-exempt author on the pull request. Its timestamp must be at or after the committer time of the default-branch commit that last touched `CLA.md`. The grant follows the repository ID through renames and transfers.
-
-A corporate agreement covers an author on a pull request only if all four conditions hold:
-
-1. Its `cla_sha256` matches `CLA.md` on the default branch.
-2. Its repository list includes `owner/repo` or `"*"`.
-3. The author has an active grant for that company and agreement version.
-4. Every commit email Quick CLA checks for the author uses a domain on the agreement's list.
-
-An active grant does not replace authorship confirmation when the check requires it.
+1. An archived D1 export, replaying `cla_events` by `seq` up to the pull request's merge time using `recorded_at`.
+2. A byte-for-byte SHA-256 check of the stored `CLA.md` snapshot against `cla_sha256`.
+3. GitHub's commit, pull request, and comment records.

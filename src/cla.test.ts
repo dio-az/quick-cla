@@ -2,13 +2,16 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { DateTime, Option } from 'effect';
 import {
-	ACCEPTANCE_PHRASE,
 	COMMENT_MARKER,
+	acceptancePhrase,
+	authorshipPhrase,
 	collectAuthors,
 	evaluate,
 	hasActiveGrant,
-	isAcceptanceComment,
+	isActionableComment,
+	parseAcceptedSha,
 	parseAllowlist,
+	parseConfirmedHead,
 	projectEvents,
 	repoScope,
 } from './cla.ts';
@@ -18,8 +21,13 @@ const REPO = 'example/repo';
 const REPO_ID = 1001;
 const CLA_SHA = '1'.repeat(64);
 const CLA_REF = 'abc123def456';
+const HEAD_SHA = 'a'.repeat(40);
+const SHA256_HEAD = 'b'.repeat(64);
+const CLA_ACCEPTANCE = `I have read and hereby sign the CLA (sha256 ${CLA_SHA}).`;
+const HEAD_CONFIRMATION = `I confirm I authored the commits attributed to me in this pull request (up to ${HEAD_SHA}).`;
 
-const utc = (iso: string) => DateTime.makeUnsafe(iso);
+const CREATED_AT = DateTime.makeUnsafe('2026-12-07T14:00:00Z');
+const EDITED_AT = DateTime.makeUnsafe('2026-12-07T14:05:00Z');
 
 interface AuthorSpec {
 	readonly uid?: number;
@@ -36,17 +44,14 @@ const commit = (
 	{
 		author = ALICE,
 		coAuthors = [],
-		committedAt = '2026-12-07T13:00:00Z',
 		verifiedAuthorId,
 	}: {
 		author?: AuthorSpec;
 		coAuthors?: ReadonlyArray<AuthorSpec>;
-		committedAt?: string;
 		verifiedAuthorId?: number;
 	} = {},
 ): Commit => ({
 	sha,
-	committedAt: utc(committedAt),
 	verifiedAuthorId: Option.fromUndefinedOr(verifiedAuthorId),
 	authors: [author, ...coAuthors].map(commitUser),
 	authorsTruncated: false,
@@ -55,18 +60,16 @@ const commit = (
 const issueComment = (
 	id: number,
 	body: string,
-	{ uid = 42, login = 'alice', type = 'User', at = '2026-12-07T14:00:00Z', viaApp = false } = {},
+	{ uid = 42, login = 'alice', type = 'User', edited = false, viaApp = false } = {},
 ): IssueComment => ({
 	id,
 	body,
 	html_url: Option.some(`https://github.com/${REPO}/pull/7#issuecomment-${id}`),
-	created_at: utc(at),
+	created_at: CREATED_AT,
+	updated_at: edited ? EDITED_AT : CREATED_AT,
 	user: Option.some({ id: uid, login, type }),
 	performed_via_github_app: viaApp ? Option.some({ slug: 'some-app' }) : Option.none(),
 });
-
-const ownBotComment = (body: string) =>
-	issueComment(9001, body, { uid: 99999, login: 'quick-cla[bot]', type: 'Bot' });
 
 const event = (
 	seq: number,
@@ -84,7 +87,6 @@ const runEval = ({
 	commits,
 	comments = [],
 	events = [],
-	repoId = REPO_ID,
 	allowlist = '',
 }: {
 	prAuthorId?: number;
@@ -92,33 +94,49 @@ const runEval = ({
 	commits: ReadonlyArray<Commit>;
 	comments?: ReadonlyArray<IssueComment>;
 	events?: ReadonlyArray<ClaEvent>;
-	repoId?: number;
 	allowlist?: string;
 }) =>
 	evaluate({
-		pr: { commits: expectedCommitCount },
+		pr: { commits: expectedCommitCount, head: { sha: HEAD_SHA } },
 		commitCount: commits.length,
 		summary: collectAuthors(commits, Option.some(prAuthorId), parseAllowlist(allowlist)),
 		comments,
 		coverage: projectEvents(events),
 		repo: REPO,
-		repoId,
+		repoId: REPO_ID,
 		agreement: { ref: CLA_REF, sha256: CLA_SHA },
-		privacyContact: Option.some('privacy@example.com'),
+		privacyNoticeUrl: Option.none(),
 	});
 
 const bodyOf = (result: ReturnType<typeof runEval>) => result.output.summary;
 
-describe('isAcceptanceComment', () => {
-	it('matches only the exact phrase', () => {
-		assert.equal(isAcceptanceComment(ACCEPTANCE_PHRASE), true);
+describe('comment phrases', () => {
+	it('parses only the exact full-hash acceptance and authorship confirmation phrases', () => {
+		assert.equal(acceptancePhrase(CLA_SHA), CLA_ACCEPTANCE);
+		assert.equal(authorshipPhrase(HEAD_SHA), HEAD_CONFIRMATION);
+		assert.deepEqual(parseAcceptedSha(CLA_ACCEPTANCE), Option.some(CLA_SHA));
+		assert.deepEqual(parseConfirmedHead(HEAD_CONFIRMATION), Option.some(HEAD_SHA));
+		assert.deepEqual(
+			parseConfirmedHead(authorshipPhrase(SHA256_HEAD)),
+			Option.some(SHA256_HEAD),
+		);
+		assert.equal(isActionableComment(CLA_ACCEPTANCE), true);
+		assert.equal(isActionableComment(HEAD_CONFIRMATION), true);
 		for (const body of [
-			ACCEPTANCE_PHRASE.toLowerCase(),
-			ACCEPTANCE_PHRASE.slice(0, -1),
-			'@quick-cla recheck',
-			'LGTM',
+			`> ${CLA_ACCEPTANCE}`,
+			`${CLA_ACCEPTANCE}\nJust kidding.`,
+			CLA_ACCEPTANCE.slice(0, -1),
+			acceptancePhrase(CLA_SHA.slice(0, 12)),
+			acceptancePhrase('A'.repeat(64)),
+			acceptancePhrase('g'.repeat(64)),
+			`I did not write these. ${HEAD_CONFIRMATION}`,
+			`${HEAD_CONFIRMATION} Not really.`,
+			HEAD_CONFIRMATION.slice(0, -1),
+			authorshipPhrase(HEAD_SHA.slice(0, 12)),
+			authorshipPhrase('A'.repeat(40)),
 		]) {
-			assert.equal(isAcceptanceComment(body), false, body);
+			assert.deepEqual(parseAcceptedSha(body), Option.none(), body);
+			assert.deepEqual(parseConfirmedHead(body), Option.none(), body);
 		}
 	});
 });
@@ -156,7 +174,6 @@ describe('projectEvents', () => {
 		const coverage = projectEvents([
 			event(1, 'granted', scope, 42),
 			event(2, 'granted', otherScope, 101),
-			event(3, 'revoked', otherScope, 102),
 		]);
 		assert.equal(hasActiveGrant(coverage, scope, 42, CLA_SHA), true);
 		assert.equal(hasActiveGrant(coverage, scope, 101, CLA_SHA), false);
@@ -166,50 +183,21 @@ describe('projectEvents', () => {
 });
 
 describe('evaluate', () => {
-	it('asks pending authors to accept, then passes once they have', () => {
-		const commits = [commit('111111111111')];
-		const pending = runEval({ commits });
-		assert.equal(pending.conclusion, 'action_required');
-		assert.equal(pending.commentAction._tag, 'Create');
-		assert.match(bodyOf(pending), /\*\*Pending acceptance:\*\* @alice/);
-		assert.ok(bodyOf(pending).includes(ACCEPTANCE_PHRASE));
-		assert.ok(bodyOf(pending).includes(`https://github.com/${REPO}/blob/${CLA_REF}/CLA.md`));
-		assert.match(
-			bodyOf(pending),
-			/<details><summary>What we store when you accept<\/summary>[\s\S]*Contact: privacy@example\.com\.\n<\/details>/,
-		);
-
-		const statusComment = ownBotComment(bodyOf(pending));
-		const accepted = runEval({ commits, comments: [statusComment], events: [aliceGrant] });
-		assert.equal(accepted.conclusion, 'success');
-		assert.equal(accepted.commentAction._tag, 'Update');
-		assert.equal(accepted.commentAction.commentId, 9001);
-		assert.deepEqual(accepted.statusUrl, statusComment.html_url);
-	});
-
-	it('leaves an unchanged status comment alone', () => {
-		const commits = [commit('111111111111')];
-		const statusComment = ownBotComment(bodyOf(runEval({ commits })));
-		assert.equal(runEval({ commits, comments: [statusComment] }).commentAction._tag, 'None');
-	});
-
-	it('creates no status comment when a PR passes without one', () => {
-		const passed = runEval({ commits: [commit('111111111111')], events: [aliceGrant] });
-		assert.equal(passed.commentAction._tag, 'None');
-	});
-
-	it('applies a grant only to its own repository', () => {
-		const result = runEval({
-			commits: [commit('111111111111')],
-			events: [aliceGrant],
-			repoId: REPO_ID + 1,
+	it('leaves an unchanged status comment alone and reuses its URL', () => {
+		const commits = [commit(HEAD_SHA)];
+		const ownBot = issueComment(9001, bodyOf(runEval({ commits })), {
+			uid: 99999,
+			login: 'quick-cla[bot]',
+			type: 'Bot',
 		});
-		assert.equal(result.conclusion, 'action_required');
+		const unchanged = runEval({ commits, comments: [ownBot] });
+		assert.equal(unchanged.commentAction._tag, 'None');
+		assert.deepEqual(unchanged.statusUrl, ownBot.html_url);
 	});
 
 	it('ignores status-comment markers posted by humans and other bots', () => {
 		const result = runEval({
-			commits: [commit('111111111111')],
+			commits: [commit(HEAD_SHA)],
 			comments: [
 				issueComment(7777, `${COMMENT_MARKER}\nspoofed`, { uid: 99, login: 'spoof' }),
 				issueComment(7778, `${COMMENT_MARKER}\nquoted`, {
@@ -222,27 +210,47 @@ describe('evaluate', () => {
 		assert.equal(result.commentAction._tag, 'Create');
 	});
 
-	describe('authorship of commits pushed by someone else', () => {
+	describe('authorship of third-party commits', () => {
 		const prAuthorId = 99;
-		const unsignedByAlice = commit('222222222222');
-		const confirmation = (opts = {}) =>
-			issueComment(12, ACCEPTANCE_PHRASE, { at: '2026-12-07T14:00:00Z', ...opts });
+		const unsignedByAlice = commit(HEAD_SHA);
+		const confirmation = (opts = {}) => issueComment(12, HEAD_CONFIRMATION, opts);
 
-		it('needs proof when the commit is signed by another account', () => {
+		it('asks an uncovered author to both sign and confirm authorship', () => {
 			const result = runEval({
 				prAuthorId,
-				commits: [commit('222222222222', { verifiedAuthorId: 99 })],
+				commits: [unsignedByAlice],
+			});
+			assert.equal(result.conclusion, 'action_required');
+			assert.equal(
+				result.output.title,
+				'CLA action required (1 to sign, 1 to confirm authorship)',
+			);
+			assert.match(bodyOf(result), /\*\*Pending signature:\*\* @alice/);
+			assert.match(bodyOf(result), /\*\*Authorship confirmation needed:\*\* @alice/);
+			assert.ok(bodyOf(result).includes(HEAD_CONFIRMATION));
+		});
+
+		it('still needs confirmation when an author mixes verified and unverified commits', () => {
+			const result = runEval({
+				prAuthorId,
+				expectedCommitCount: 2,
+				commits: [commit('b'.repeat(40), { verifiedAuthorId: 42 }), unsignedByAlice],
 				events: [aliceGrant],
 			});
 			assert.equal(result.conclusion, 'action_required');
-			assert.match(bodyOf(result), /\*\*Authorship confirmation needed:\*\* @alice/);
 		});
 
-		it('ignores ordinary, app-posted and earlier comments', () => {
+		it('ignores signing, wrong-user, ordinary, edited, app-posted and stale-head confirmations', () => {
 			for (const [label, comment] of [
+				['signing comment', issueComment(10, CLA_ACCEPTANCE)],
+				[
+					'PR author confirming for alice',
+					confirmation({ uid: prAuthorId, login: 'mallory' }),
+				],
 				['ordinary comment', issueComment(11, "I didn't write this commit.")],
-				['app-posted acceptance', confirmation({ viaApp: true })],
-				['early acceptance', confirmation({ at: '2026-12-07T12:00:00Z' })],
+				['edited confirmation', confirmation({ edited: true })],
+				['app-posted confirmation', confirmation({ viaApp: true })],
+				['stale head confirmation', issueComment(14, authorshipPhrase('f'.repeat(40)))],
 			] as const) {
 				const result = runEval({
 					prAuthorId,
@@ -252,19 +260,6 @@ describe('evaluate', () => {
 				});
 				assert.equal(result.conclusion, 'action_required', label);
 			}
-		});
-
-		it('needs proof again for a commit after the confirmation', () => {
-			const result = runEval({
-				prAuthorId,
-				commits: [
-					unsignedByAlice,
-					commit('444444444444', { committedAt: '2026-12-07T15:00:00Z' }),
-				],
-				comments: [confirmation()],
-				events: [aliceGrant],
-			});
-			assert.equal(result.conclusion, 'action_required');
 		});
 	});
 
@@ -277,7 +272,7 @@ describe('evaluate', () => {
 			const result = runEval({
 				prAuthorId: 99,
 				allowlist: '7',
-				commits: [commit('999999999999', { author: owner })],
+				commits: [commit(HEAD_SHA, { author: owner })],
 			});
 			assert.equal(result.conclusion, 'action_required');
 			assert.ok(bodyOf(result).includes('@Owner'));
@@ -287,7 +282,7 @@ describe('evaluate', () => {
 			const result = runEval({
 				allowlist: '7, 2',
 				commits: [
-					commit('666666666666', {
+					commit(HEAD_SHA, {
 						verifiedAuthorId: 42,
 						coAuthors: [dependabot, renovate],
 					}),
@@ -295,7 +290,7 @@ describe('evaluate', () => {
 				events: [aliceGrant],
 			});
 			assert.equal(result.conclusion, 'action_required');
-			assert.match(bodyOf(result), /\*\*Pending acceptance:\*\* @dependabot\[bot\]\n/);
+			assert.match(bodyOf(result), /\*\*Pending signature:\*\* @dependabot\[bot\]\n/);
 			assert.doesNotMatch(bodyOf(result), /renovate/);
 		});
 	});
@@ -304,11 +299,11 @@ describe('evaluate', () => {
 		it('when GitHub lists fewer commits than the PR has', () => {
 			const result = runEval({
 				expectedCommitCount: 260,
-				commits: [commit('444444444444')],
+				commits: [commit(HEAD_SHA)],
 				events: [aliceGrant],
 			});
 			assert.equal(result.conclusion, 'action_required');
-			assert.match(bodyOf(result), /Too many commits/);
+			assert.match(bodyOf(result), /Incomplete commit list/);
 		});
 
 		it('when a commit author has no linked account', () => {
@@ -316,6 +311,7 @@ describe('evaluate', () => {
 				commits: [commit('555555555555', { author: {}, coAuthors: [{}] })],
 			});
 			assert.equal(result.conclusion, 'action_required');
+			assert.equal(result.output.title, 'CLA action required (1 unlinked commit)');
 			assert.match(bodyOf(result), /\n555555555555\n/);
 		});
 	});

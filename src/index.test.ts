@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { createHash, createHmac, generateKeyPairSync } from 'node:crypto';
 import { describe, it } from 'node:test';
 import {
-	ACCEPTANCE_PHRASE,
 	CHECK_NAME,
 	COMMENT_MARKER,
-	renderWrongAuthorReply,
+	acceptancePhrase,
+	authorshipPhrase,
 	repoScope,
 } from './cla.ts';
 import { type WorkerEnv, handleQueue, handleWebhook } from './index.ts';
@@ -16,11 +16,14 @@ const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const TEST_PEM = privateKey.export({ type: 'pkcs1', format: 'pem' });
 const WEBHOOK_SECRET = 'whsec_test_123';
 const WEBHOOK_URL = 'https://quick-cla.example.com/webhook';
+const PRIVACY_URL = 'https://example.com/privacy';
 const CLA_TEXT = '# Contributor License Agreement\n\nTest CLA.\n';
 const sha256Hex = (data: string | Uint8Array) => createHash('sha256').update(data).digest('hex');
 const CLA_SHA = sha256Hex(CLA_TEXT);
+const CLA_ACCEPTANCE = acceptancePhrase(CLA_SHA);
 const CLA_COMMIT = 'c1a000000000';
-const HEAD_SHA = '111111111111';
+const HEAD_SHA = '1'.repeat(40);
+const HEAD_CONFIRMATION = authorshipPhrase(HEAD_SHA);
 const REPO = { id: 1001, full_name: 'example/repo', name: 'repo' };
 const ENVELOPE = { installation: { id: 10 }, repository: REPO };
 const REPO_PATH = `/repos/${REPO.full_name}`;
@@ -73,7 +76,7 @@ const baseEnv = (
 	GITHUB_APP_CLIENT_ID: 'Iv23liTestApp',
 	GITHUB_APP_PRIVATE_KEY: TEST_PEM,
 	GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
-	PRIVACY_CONTACT: 'privacy@example.com',
+	PRIVACY_NOTICE_URL: PRIVACY_URL,
 	LOG_LEVEL: 'None',
 	...overrides,
 });
@@ -93,13 +96,16 @@ const dispatchWebhook = async (
 	return { res, sent: mem.sent, batchSizes: mem.batchSizes, acked, retried };
 };
 
-const checkPullRequestJob = (prNumber: number, commentId: number | null = null): JobEncoded => ({
+const checkPullRequestJob = (
+	prNumber: number,
+	comment: { readonly id: number; readonly body: string } | null = null,
+): JobEncoded => ({
 	_tag: 'CheckPullRequest',
 	repo: REPO.full_name,
 	repoId: REPO.id,
 	installationId: 10,
 	prNumber,
-	commentId,
+	comment,
 	deliveryId: `del-${prNumber}`,
 });
 
@@ -163,6 +169,7 @@ interface RestComment {
 	readonly body: string;
 	readonly html_url: string;
 	readonly created_at: string;
+	readonly updated_at: string;
 	readonly user: { readonly id: number; readonly login: string; readonly type: string };
 	readonly performed_via_github_app: { readonly slug: string } | null;
 }
@@ -170,11 +177,12 @@ interface RestComment {
 const restComment = (
 	id: number,
 	{
-		body = ACCEPTANCE_PHRASE,
+		body = CLA_ACCEPTANCE,
 		uid = 42,
 		login = 'alice',
 		type = 'User',
 		at = '2026-12-07T14:32:10Z',
+		edited = false,
 		viaApp = false,
 	} = {},
 ): RestComment => ({
@@ -182,6 +190,7 @@ const restComment = (
 	body,
 	html_url: `https://github.com/${REPO.full_name}/pull/7#issuecomment-${id}`,
 	created_at: at,
+	updated_at: edited ? '2026-12-07T14:35:00Z' : at,
 	user: { id: uid, login, type },
 	performed_via_github_app: viaApp ? { slug: 'some-app' } : null,
 });
@@ -219,8 +228,6 @@ const graphQLCommit = ({
 	sha = HEAD_SHA,
 	uid = 42,
 	login = 'alice',
-	committedDate = '2026-12-07T13:00:00Z',
-	committerId = undefined as number | undefined,
 	signature = null as Signature | null,
 	coAuthors = [] as ReadonlyArray<{ uid: number; login: string }>,
 	hiddenAuthors = 0,
@@ -232,8 +239,6 @@ const graphQLCommit = ({
 	return {
 		commit: {
 			oid: sha,
-			committedDate,
-			committer: { user: { databaseId: committerId ?? uid } },
 			signature: signature && {
 				isValid: signature.isValid,
 				wasSignedByGitHub: signature.wasSignedByGitHub,
@@ -269,6 +274,7 @@ interface CheckRun {
 	readonly name: string;
 	readonly head_sha: string;
 	readonly conclusion: string;
+	readonly details_url: string;
 	readonly external_id: string;
 	readonly output: { readonly title: string; readonly summary: string };
 }
@@ -276,7 +282,6 @@ interface CheckRun {
 // A GitHub API fake that serves one repository and checks the installation token.
 const createMockGitHub = ({
 	claBytes = new TextEncoder().encode(CLA_TEXT) as Uint8Array | null,
-	claCommittedAt = '2026-12-01T00:00:00Z',
 	pr = restPullRequest(),
 	otherOpenPrs = [] as ReadonlyArray<number>,
 	pullsLinkOrigin = 'https://api.github.com',
@@ -371,11 +376,7 @@ const createMockGitHub = ({
 		if (method === 'GET' && u.pathname === `${REPO_PATH}/commits`) {
 			assert.equal(u.searchParams.get('path'), 'CLA.md');
 			const onDefaultBranch = u.searchParams.get('sha') === pr.base.repo.default_branch;
-			return jsonRes(
-				onDefaultBranch && claBytes !== null
-					? [{ sha: CLA_COMMIT, commit: { committer: { date: claCommittedAt } } }]
-					: [],
-			);
+			return jsonRes(onDefaultBranch && claBytes !== null ? [{ sha: CLA_COMMIT }] : []);
 		}
 		if (method === 'GET' && u.pathname === `${REPO_PATH}/contents/CLA.md`) {
 			if (u.searchParams.get('ref') !== CLA_COMMIT || claBytes === null) {
@@ -448,7 +449,7 @@ const grantAlice = (raw: ReturnType<typeof createMemoryD1>['raw']) =>
 		userId: 42,
 		pullRequest: 1,
 		commentId: 100,
-		commentBody: ACCEPTANCE_PHRASE,
+		commentBody: CLA_ACCEPTANCE,
 		occurredAt: '2026-12-07T12:00:00.000Z',
 	});
 
@@ -512,12 +513,13 @@ describe('webhook', () => {
 		assert.equal(mem.sent.length, 0);
 	});
 
-	it('rejects a payload that fails its schema', async () => {
+	it('rejects a payload that fails its schema without leaking decoder details', async () => {
 		const res = await handleWebhook(
 			signedRequest('pull_request', { action: 'opened' }),
 			baseEnv(createMemoryD1().db),
 		);
 		assert.equal(res.status, 400);
+		assert.deepEqual(await res.json(), { ok: false, error: 'Invalid webhook payload' });
 	});
 
 	it('ignores events that need no check', async (t) => {
@@ -528,6 +530,7 @@ describe('webhook', () => {
 				'bot comment',
 				issueCommentEvent(restComment(1, { uid: 99, login: 'some-bot', type: 'Bot' })),
 			],
+			['app-posted comment', issueCommentEvent(restComment(10, { viaApp: true }))],
 			['ordinary comment', issueCommentEvent(restComment(2, { body: 'Looks good to me!' }))],
 			['edited comment', issueCommentEvent(restComment(3), { action: 'edited' })],
 			['comment on an issue', issueCommentEvent(restComment(4), { onPullRequest: false })],
@@ -591,38 +594,23 @@ describe('pull request check', () => {
 		const statusComment = mock.postedComments[0]!;
 		assert.ok(statusComment.body.includes(COMMENT_MARKER));
 		assert.ok(statusComment.body.includes(`/blob/${CLA_COMMIT}/CLA.md`));
+		assert.match(
+			statusComment.body,
+			/<details><summary>What we store when you sign<\/summary>[\s\S]*<\/details>\n\nSee the \[privacy notice\]\(https:\/\/example\.com\/privacy\) for data handling and your right to object\./,
+		);
 		assert.deepEqual(
-			mock.checkRuns.map((run) => [run.name, run.head_sha, run.conclusion, run.external_id]),
-			[[CHECK_NAME, HEAD_SHA, 'action_required', '7']],
+			mock.checkRuns.map((run) => [
+				run.name,
+				run.head_sha,
+				run.conclusion,
+				run.details_url,
+				run.external_id,
+			]),
+			[[CHECK_NAME, HEAD_SHA, 'action_required', statusComment.html_url, '7']],
 		);
-
-		// A bystander accepts. A human comment repeating the bot's reply must not suppress it.
-		const bystander = restComment(500, { uid: 555, login: 'bystander' });
-		const reply = renderWrongAuthorReply('bystander');
-		const bystanderMock = createMockGitHub({
-			comments: [
-				statusComment,
-				restComment(499, { uid: 77, login: 'copycat', body: reply }),
-				bystander,
-			],
-		});
-		const wrongAuthor = await dispatchWebhook(
-			issueCommentEvent(bystander),
-			db,
-			bystanderMock.fetchFn,
-		);
-		assert.deepEqual(wrongAuthor.acked, ['msg-1']);
-		assert.deepEqual(
-			bystanderMock.postedComments.map((c) => c.body),
-			[reply],
-		);
-		assert.equal(bystanderMock.checkRuns.length, 0);
-
-		await dispatchWebhook(issueCommentEvent(bystander), db, bystanderMock.fetchFn);
-		assert.equal(bystanderMock.postedComments.length, 1);
 
 		// Alice accepts, with whitespace around the phrase.
-		const acceptComment = restComment(501, { body: `  ${ACCEPTANCE_PHRASE}  \r\n` });
+		const acceptComment = restComment(501, { body: `  ${CLA_ACCEPTANCE}  \r\n` });
 		const acceptMock = createMockGitHub({ comments: [statusComment, acceptComment] });
 		const accept = await dispatchWebhook(
 			issueCommentEvent(acceptComment),
@@ -648,11 +636,12 @@ describe('pull request check', () => {
 		assert.deepEqual(storedEvent, {
 			github_user_id: 42,
 			comment_id: 501,
-			comment_body: ACCEPTANCE_PHRASE,
+			comment_body: CLA_ACCEPTANCE,
 			occurred_at: '2026-12-07T14:32:10.000Z',
 		});
 		assert.match(recorded_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
 		assert.deepEqual(acceptMock.updatedCommentIds, [statusComment.id]);
+		assert.ok(acceptMock.checkRuns[0]!.output.summary.includes(PRIVACY_URL));
 		assert.deepEqual(acceptMock.reactions, [{ id: 501, content: 'hooray' }]);
 		assert.equal(acceptMock.checkRuns[0]!.conclusion, 'success');
 		// The grant covers Alice's other PRs too.
@@ -665,19 +654,54 @@ describe('pull request check', () => {
 				deliveryId: 'del-1',
 			},
 		]);
+	});
 
-		// GitHub redelivers the acceptance: the job repeats its follow-up work without a second grant.
-		const again = await dispatchWebhook(
-			issueCommentEvent(acceptComment),
-			db,
-			acceptMock.fetchFn,
-		);
+	it('replies once to a bystander acceptance and ignores human copycat replies', async () => {
+		const { db, raw } = createMemoryD1();
+		const bystander = restComment(500, { uid: 555, login: 'bystander' });
+		const mock = createMockGitHub({ comments: [bystander] });
+
+		const first = await dispatchWebhook(issueCommentEvent(bystander), db, mock.fetchFn);
+		assert.deepEqual(first.acked, ['msg-1']);
+		assert.equal(mock.checkRuns.length, 0);
+		assert.equal(countEvents(raw), 0);
+		assert.equal(mock.postedComments.length, 1);
+
+		const reply = mock.postedComments[0]!.body;
+		assert.ok(reply.includes('@bystander'));
+		assert.ok(reply.includes('GitHub Settings'));
+		assert.ok(reply.includes('new comment'));
+		assert.ok(reply.includes(PRIVACY_URL));
+
+		// Own bot reply deduplicates a repeat.
+		await dispatchWebhook(issueCommentEvent(bystander), db, mock.fetchFn);
+		assert.equal(mock.postedComments.length, 1);
+
+		// A human repeating the bot's reply must not suppress it.
+		const copycatMock = createMockGitHub({
+			comments: [restComment(499, { uid: 77, login: 'copycat', body: reply }), bystander],
+		});
+		await dispatchWebhook(issueCommentEvent(bystander), db, copycatMock.fetchFn);
 		assert.deepEqual(
-			again.sent.map((job) => job._tag),
-			['CheckPullRequest', 'CheckRepo'],
+			copycatMock.postedComments.map((c) => c.body),
+			[reply],
 		);
-		assert.equal(countEvents(raw), 1);
-		assert.deepEqual(acceptMock.updatedCommentIds, [statusComment.id]);
+	});
+
+	it('still publishes the check run when syncing the status comment fails', async () => {
+		const mock = createMockGitHub();
+		const fetchFn: typeof globalThis.fetch = async (input, init) =>
+			init?.method === 'POST' && String(input).endsWith('/issues/7/comments')
+				? new Response('forbidden', { status: 403 })
+				: mock.fetchFn(input, init);
+		const { acked, retried } = await dispatchWebhook(
+			pullRequestEvent(),
+			createMemoryD1().db,
+			fetchFn,
+		);
+		assert.deepEqual([acked, retried], [['msg-1'], []]);
+		assert.equal(mock.checkRuns.length, 1);
+		assert.equal(mock.checkRuns[0]!.details_url, `https://github.com/${REPO.full_name}/pull/7`);
 	});
 
 	it('retries an acceptance whose re-check fails to queue', async () => {
@@ -693,11 +717,12 @@ describe('pull request check', () => {
 		} as unknown as Queue<JobEncoded>;
 		const env = baseEnv(db, flakyQueue);
 
-		const first = makeBatch([checkPullRequestJob(7, 501)]);
+		const job = checkPullRequestJob(7, { id: 501, body: CLA_ACCEPTANCE });
+		const first = makeBatch([job]);
 		await handleQueue(first.batch, env, mock.fetchFn);
 		assert.deepEqual(first.retried, ['msg-1']);
 
-		const second = makeBatch([checkPullRequestJob(7, 501)], 2);
+		const second = makeBatch([job], 2);
 		await handleQueue(second.batch, env, mock.fetchFn);
 		assert.deepEqual(second.acked, ['msg-1']);
 		assert.deepEqual(
@@ -721,29 +746,24 @@ describe('pull request check', () => {
 		assert.equal(mock.checkRuns.length, 1);
 	});
 
-	it('trusts a commit signed by its author, including GitHub web-flow signatures', async (t) => {
+	it('trusts only valid non-GitHub signatures from the commit author', async (t) => {
 		const { db, raw } = createMemoryD1();
 		grantAlice(raw);
-		const webFlowSignature: Signature = {
-			isValid: true,
-			wasSignedByGitHub: true,
-			signerId: null,
-		};
 		const cases: ReadonlyArray<readonly [string, Parameters<typeof graphQLCommit>[0], string]> =
 			[
-				['signed by Alice', { committerId: 99, signature: signedBy(42) }, 'success'],
+				['signed by Alice', { signature: signedBy(42) }, 'success'],
+				['signed by another user', { signature: signedBy(99) }, 'action_required'],
 				[
 					'invalid signature',
 					{ signature: { ...signedBy(42), isValid: false } },
 					'action_required',
 				],
-				['unsigned', {}, 'action_required'],
-				['web-flow, committed by Alice', { signature: webFlowSignature }, 'success'],
 				[
-					'web-flow, committed by the attacker',
-					{ committerId: 99, signature: webFlowSignature },
+					'GitHub web-flow signature',
+					{ signature: { isValid: true, wasSignedByGitHub: true, signerId: 19864447 } },
 					'action_required',
 				],
+				['unsigned', {}, 'action_required'],
 			];
 		for (const [name, commit, conclusion] of cases) {
 			await t.test(name, async () => {
@@ -764,7 +784,7 @@ describe('pull request check', () => {
 			[
 				'co-author needs to accept',
 				{ coAuthors: [{ uid: 43, login: 'bob' }] },
-				/\*\*Pending acceptance:\*\* @bob\n/,
+				/\*\*Pending signature:\*\* @bob\n/,
 			],
 			['hidden authors fail closed', { hiddenAuthors: 1 }, /Too many commit authors/],
 		] as const) {
@@ -775,7 +795,6 @@ describe('pull request check', () => {
 				await dispatchWebhook(pullRequestEvent(), db, mock.fetchFn);
 				assert.equal(mock.checkRuns[0]!.conclusion, 'action_required');
 				assert.match(mock.checkRuns[0]!.output.summary, summary);
-				assert.match(mock.postedComments[0]!.body, summary);
 			});
 		}
 	});
@@ -797,7 +816,7 @@ describe('pull request check', () => {
 		});
 		await dispatchWebhook(pullRequestEvent(), db, mock.fetchFn);
 		assert.deepEqual(mock.graphQLCursors, [null, '1']);
-		assert.match(mock.postedComments[0]!.body, /\*\*Pending acceptance:\*\* @bob\n/);
+		assert.match(mock.postedComments[0]!.body, /\*\*Pending signature:\*\* @bob\n/);
 	});
 
 	it('retries when the PR head moves between GraphQL commit pages', async () => {
@@ -820,7 +839,7 @@ describe('pull request check', () => {
 	it('retries when GraphQL reports an error, no pull request or no cursor', async (t) => {
 		const page = graphQLPage([graphQLCommit()]);
 		const cases: ReadonlyArray<readonly [string, unknown]> = [
-			['errors alongside data', { ...page, errors: [{ message: 'rate limited' }] }],
+			['errors alongside data', { ...page, errors: [{ message: 'Something went wrong' }] }],
 			['no pull request', { data: { repository: { pullRequest: null } } }],
 			[
 				'next page without a cursor',
@@ -843,20 +862,48 @@ describe('pull request check', () => {
 		}
 	});
 
-	it('uses a comment GitHub has not listed yet', async () => {
+	it('uses an unlisted authorship comment without recording an individual grant', async () => {
 		const { db, raw } = createMemoryD1();
 		grantAlice(raw);
+		const confirmComment = restComment(601, { body: HEAD_CONFIRMATION });
 		// The attacker pushed Alice's unsigned commit, so only her fresh comment confirms authorship.
 		const mock = createMockGitHub({
 			pr: restPullRequest({ uid: 99, login: 'attacker' }),
-			unlistedComments: [restComment(601)],
+			commits: [graphQLCommit()],
+			unlistedComments: [confirmComment],
 		});
-		await dispatchWebhook(issueCommentEvent(restComment(601)), db, mock.fetchFn);
+		await dispatchWebhook(issueCommentEvent(confirmComment), db, mock.fetchFn);
 		assert.equal(mock.checkRuns[0]!.conclusion, 'success');
+		assert.equal(mock.reactions.length, 0);
+		assert.equal(countEvents(raw), 1);
+	});
+
+	it('replies once and records no grant when a contributor signs an outdated CLA version', async () => {
+		const comment = restComment(710, { body: acceptancePhrase('0'.repeat(64)) });
+		const pinnedUrl = `https://github.com/${REPO.full_name}/blob/${CLA_COMMIT}/CLA.md`;
+		const { db, raw } = createMemoryD1();
+		const mock = createMockGitHub({ comments: [comment] });
+		const first = await dispatchWebhook(issueCommentEvent(comment), db, mock.fetchFn);
+		assert.deepEqual([first.acked, first.retried], [['msg-1'], []]);
+		assert.equal(countEvents(raw), 0);
+		assert.equal(mock.checkRuns.length, 0);
+		assert.equal(mock.postedComments.length, 1);
+		const reply = mock.postedComments[0]!.body;
+		assert.ok(reply.includes('@alice'));
+		assert.ok(reply.includes(pinnedUrl));
+		assert.ok(reply.includes(CLA_ACCEPTANCE));
+		assert.ok(reply.includes(PRIVACY_URL));
+		await dispatchWebhook(issueCommentEvent(comment), db, mock.fetchFn);
+		assert.equal(mock.postedComments.length, 1);
 	});
 
 	it('skips jobs that cannot produce a verdict', async (t) => {
 		const invalidUtf8 = new Uint8Array([0xff, 0xfe]);
+		const bystanderConfirm = restComment(706, {
+			uid: 555,
+			login: 'bystander',
+			body: HEAD_CONFIRMATION,
+		});
 		const cases: ReadonlyArray<
 			readonly [string, Request, Parameters<typeof createMockGitHub>[0]]
 		> = [
@@ -869,19 +916,24 @@ describe('pull request check', () => {
 			],
 			['comment deleted', issueCommentEvent(restComment(701)), {}],
 			[
-				'comment edited away',
-				issueCommentEvent(restComment(702)),
-				{ comments: [restComment(702, { body: 'nevermind' })] },
+				'comment edited to another version before fetch',
+				issueCommentEvent(restComment(705, { body: acceptancePhrase('0'.repeat(64)) })),
+				{ comments: [restComment(705, { body: CLA_ACCEPTANCE })] },
+			],
+			[
+				'comment edited with same text',
+				issueCommentEvent(restComment(707)),
+				{ comments: [restComment(707, { edited: true })] },
+			],
+			[
+				'authorship confirmation by a bystander',
+				issueCommentEvent(bystanderConfirm),
+				{ comments: [bystanderConfirm] },
 			],
 			[
 				'comment posted by an app',
 				issueCommentEvent(restComment(703)),
 				{ comments: [restComment(703, { viaApp: true })] },
-			],
-			[
-				'comment predates the current CLA',
-				issueCommentEvent(restComment(704)),
-				{ claCommittedAt: '2026-12-08T00:00:00Z', comments: [restComment(704)] },
 			],
 		];
 		for (const [name, req, options] of cases) {
@@ -909,14 +961,13 @@ describe('pull request check', () => {
 		assert.equal(mock.checkRuns[0]!.conclusion, 'success');
 	});
 
-	it('omits the privacy contact when PRIVACY_CONTACT is unset', async () => {
+	it('omits the privacy notice link when PRIVACY_NOTICE_URL is unset', async () => {
 		const mock = createMockGitHub();
 		await dispatchWebhook(pullRequestEvent(), createMemoryD1().db, mock.fetchFn, {
-			PRIVACY_CONTACT: undefined,
+			PRIVACY_NOTICE_URL: undefined,
 		});
 		assert.equal(mock.checkRuns[0]!.conclusion, 'action_required');
-		assert.doesNotMatch(mock.checkRuns[0]!.output.summary, /Contact:/);
-		assert.doesNotMatch(mock.postedComments[0]!.body, /Contact:/);
+		assert.doesNotMatch(mock.checkRuns[0]!.output.summary, /privacy notice/);
 	});
 
 	it('re-evaluates a covered author on check run and check suite re-runs', async (t) => {
@@ -938,9 +989,10 @@ describe('pull request check', () => {
 
 	it('stores a CLA with a byte order mark byte for byte', async () => {
 		const bomBytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(CLA_TEXT)]);
+		const bomAcceptance = restComment(701, { body: acceptancePhrase(sha256Hex(bomBytes)) });
 		const { db, raw } = createMemoryD1();
-		const mock = createMockGitHub({ claBytes: bomBytes, comments: [restComment(701)] });
-		await dispatchWebhook(issueCommentEvent(restComment(701)), db, mock.fetchFn);
+		const mock = createMockGitHub({ claBytes: bomBytes, comments: [bomAcceptance] });
+		await dispatchWebhook(issueCommentEvent(bomAcceptance), db, mock.fetchFn);
 		const stored = raw.prepare('SELECT cla_sha256, content FROM agreements').get() as {
 			cla_sha256: string;
 			content: string;

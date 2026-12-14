@@ -3,7 +3,6 @@ import {
 	Cause,
 	Config,
 	Context,
-	DateTime,
 	Effect,
 	HashMap,
 	Layer,
@@ -21,12 +20,15 @@ import {
 	CLA_PATH,
 	CommentAction,
 	type Evaluation,
+	claBlobUrl,
 	collectAuthors,
 	evaluate,
 	isOpen,
 	isOwnBot,
-	isPersonalAcceptance,
 	parseAllowlist,
+	personalAcceptedSha,
+	personalConfirmedHead,
+	renderStaleVersionReply,
 	renderWrongAuthorReply,
 } from './cla.ts';
 import { GitHub, type RepoClient, decodeUtf8Strict } from './github.ts';
@@ -92,7 +94,7 @@ export class JobQueue extends Context.Service<JobQueue>()('@dio-az/quick-cla/que
 
 const CheckConfig = Config.all({
 	allowlist: Config.String('ALLOWLIST').pipe(Config.withDefault(''), Config.map(parseAllowlist)),
-	privacyContact: Config.option(Config.String('PRIVACY_CONTACT')).pipe(
+	privacyNoticeUrl: Config.option(Config.String('PRIVACY_NOTICE_URL')).pipe(
 		Config.map(flow(Option.map(Str.trim), Option.filter(Str.isNonEmpty))),
 	),
 });
@@ -113,15 +115,15 @@ const repoClient = (target: JobTarget) => GitHub.use((github) => github.forInsta
 // and one pinned commit keeps the hash, the stored text and the link on the same version.
 const readAgreement = Effect.fnUntraced(function* (gh: RepoClient, defaultBranch: string) {
 	const digest = yield* Digest.Digest;
-	const commit = yield* gh
+	const ref = yield* gh
 		.getLatestCommit(CLA_PATH, defaultBranch)
 		.pipe(Effect.flatMap(orSkip('no_cla')));
-	const bytes = yield* gh.getRawFile(CLA_PATH, commit.sha).pipe(Effect.flatMap(orSkip('no_cla')));
+	const bytes = yield* gh.getRawFile(CLA_PATH, ref).pipe(Effect.flatMap(orSkip('no_cla')));
 	const text = yield* decodeUtf8Strict(bytes).pipe(
 		Effect.mapError(() => skip('invalid_cla_utf8')),
 	);
 	const sha256 = yield* digest.digestHex(Digest.sha256, bytes);
-	return { ref: commit.sha, sha256, text, changedAt: commit.committedAt } satisfies Agreement;
+	return { ref, sha256, text } satisfies Agreement;
 });
 
 const processRepoJob = Effect.fn('processRepoJob')(function* (job: CheckRepo) {
@@ -132,13 +134,27 @@ const processRepoJob = Effect.fn('processRepoJob')(function* (job: CheckRepo) {
 	yield* Effect.logInfo('Queued checks of open PRs').pipe(Effect.annotateLogs({ prNumbers }));
 });
 
-const handleAcceptanceComment = Effect.fnUntraced(function* ({
+const postReplyOnce = (
+	gh: RepoClient,
+	prNumber: number,
+	existingComments: ReadonlyArray<IssueComment>,
+	reply: string,
+	warning: string,
+) =>
+	existingComments.some((c) => Option.exists(c.user, isOwnBot) && c.body === reply)
+		? Effect.void
+		: gh
+				.createComment(prNumber, reply)
+				.pipe(Effect.catch((err) => Effect.logWarning(warning, err)));
+
+const handleActionComment = Effect.fnUntraced(function* ({
 	gh,
 	job,
 	agreement,
 	authors,
 	existingComments,
 	freshComment,
+	privacyNoticeUrl,
 }: {
 	readonly gh: RepoClient;
 	readonly job: CheckPullRequest;
@@ -146,32 +162,49 @@ const handleAcceptanceComment = Effect.fnUntraced(function* ({
 	readonly authors: HashMap.HashMap<number, AuthorInfo>;
 	readonly existingComments: ReadonlyArray<IssueComment>;
 	readonly freshComment: Option.Option<IssueComment>;
+	readonly privacyNoticeUrl: Option.Option<string>;
 }) {
-	if (Option.isNone(freshComment)) return Option.none();
+	if (Option.isNone(freshComment) || Option.isNone(job.comment)) return Option.none();
 	const comment = freshComment.value;
-	if (Option.isNone(comment.user) || !isPersonalAcceptance(comment)) {
+	if (Option.isNone(comment.user)) return yield* skip('not_an_acceptance');
+	// Reject a comment whose text changed between the creation webhook and this fetch.
+	if (comment.body !== job.comment.value.body) {
 		return yield* skip('not_an_acceptance');
 	}
 	const user = comment.user.value;
 
+	// An authorship confirmation re-evaluates the PR for listed authors without recording a grant.
+	if (Option.isSome(personalConfirmedHead(comment))) {
+		if (!HashMap.has(authors, user.id)) return yield* skip('not_an_author');
+		return Option.none();
+	}
+
+	const acceptedSha = personalAcceptedSha(comment);
+	if (Option.isNone(acceptedSha)) return yield* skip('not_an_acceptance');
+
 	if (!HashMap.has(authors, user.id)) {
-		const reply = renderWrongAuthorReply(user.login);
-		const alreadyReplied = existingComments.some(
-			(c) => Option.exists(c.user, isOwnBot) && c.body === reply,
+		yield* postReplyOnce(
+			gh,
+			job.prNumber,
+			existingComments,
+			renderWrongAuthorReply(user.login, privacyNoticeUrl),
+			'Failed to post wrong-author reply',
 		);
-		if (!alreadyReplied) {
-			yield* gh
-				.createComment(job.prNumber, reply)
-				.pipe(
-					Effect.catch((err) =>
-						Effect.logWarning('Failed to post wrong-author reply', err),
-					),
-				);
-		}
 		return yield* skip('not_an_author');
 	}
-	// The author saw an earlier agreement, so accepting this one takes a new comment.
-	if (DateTime.isLessThan(comment.created_at, agreement.changedAt)) {
+	if (acceptedSha.value !== agreement.sha256) {
+		yield* postReplyOnce(
+			gh,
+			job.prNumber,
+			existingComments,
+			renderStaleVersionReply(
+				user.login,
+				claBlobUrl(job.repo, agreement.ref),
+				agreement.sha256,
+				privacyNoticeUrl,
+			),
+			'Failed to post stale-version reply',
+		);
 		return yield* skip('cla_changed');
 	}
 
@@ -245,8 +278,8 @@ const processPullRequestJob = Effect.fn('processPullRequestJob')(function* (job:
 		[
 			gh.listCommitPages(job.prNumber),
 			gh.listComments(job.prNumber),
-			job.commentId.pipe(
-				Option.map((id) =>
+			job.comment.pipe(
+				Option.map(({ id }) =>
 					gh.getComment(id).pipe(Effect.flatMap(orSkip('comment_deleted'))),
 				),
 				Effect.transposeOption,
@@ -267,13 +300,14 @@ const processPullRequestJob = Effect.fn('processPullRequestJob')(function* (job:
 		Option.map(pr.user, (u) => u.id),
 		config.allowlist,
 	);
-	const recordedCommentId = yield* handleAcceptanceComment({
+	const recordedCommentId = yield* handleActionComment({
 		gh,
 		job,
 		agreement,
 		authors: summary.authors,
 		existingComments,
 		freshComment,
+		privacyNoticeUrl: config.privacyNoticeUrl,
 	});
 	const coverage = yield* store.loadCoverage({
 		repoId: job.repoId,
@@ -289,7 +323,7 @@ const processPullRequestJob = Effect.fn('processPullRequestJob')(function* (job:
 		repo: job.repo,
 		repoId: job.repoId,
 		agreement,
-		privacyContact: config.privacyContact,
+		privacyNoticeUrl: config.privacyNoticeUrl,
 	});
 
 	yield* publishEvaluation(gh, pr, result, recordedCommentId);
@@ -323,7 +357,7 @@ const isPermanentError = (err: unknown) => {
 	);
 };
 
-// Parallel GitHub reads can fail together, so a job is dropped only when every failure is permanent.
+// Parallel GitHub reads can fail together, so the consumer drops a job only when every failure is permanent.
 const isPermanentFailure = (cause: Cause.Cause<unknown>) =>
 	cause.reasons.length > 0 &&
 	cause.reasons.every((reason) => Cause.isFailReason(reason) && isPermanentError(reason.error));

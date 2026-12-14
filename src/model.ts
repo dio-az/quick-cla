@@ -1,4 +1,4 @@
-import { type DateTime, Effect, Option, Schema, SchemaGetter, SchemaTransformation } from 'effect';
+import { Effect, Option, Schema, SchemaGetter, SchemaTransformation } from 'effect';
 
 const PositiveIntFromString = Schema.FiniteFromString.pipe(
 	Schema.check(Schema.isInt(), Schema.isGreaterThan(0)),
@@ -39,6 +39,7 @@ export const IssueComment = Schema.Struct({
 	body: CommentBody,
 	html_url: Schema.OptionFromOptionalKey(Schema.String),
 	created_at: Schema.DateTimeUtcFromString,
+	updated_at: Schema.DateTimeUtcFromString,
 	user: Schema.OptionFromNullOr(GitHubUser),
 	performed_via_github_app: Schema.OptionFromOptionalNullOr(Schema.Unknown),
 });
@@ -48,7 +49,6 @@ export type CommitUser = Pick<GitHubUser, 'id' | 'login'>;
 
 export interface Commit {
 	readonly sha: string;
-	readonly committedAt: DateTime.Utc;
 	readonly verifiedAuthorId: Option.Option<number>;
 	readonly authors: ReadonlyArray<Option.Option<CommitUser>>;
 	readonly authorsTruncated: boolean;
@@ -61,7 +61,6 @@ export interface Agreement {
 	readonly ref: string;
 	readonly sha256: string;
 	readonly text: string;
-	readonly changedAt: DateTime.Utc;
 }
 
 export const ClaEvent = Schema.Struct({
@@ -75,17 +74,23 @@ export type ClaEvent = typeof ClaEvent.Type;
 
 const JobTarget = Schema.Struct({
 	repo: Schema.String,
-	// Grants are scoped by ID, which survives renames; the name builds API paths and links.
+	// Grants are scoped by ID, which survives renames. The name builds API paths and links.
 	repoId: Schema.Int,
 	installationId: Schema.Int,
 	deliveryId: Schema.OptionFromNullOr(Schema.String),
 });
 export type JobTarget = typeof JobTarget.Type;
 
+const CommentTrigger = Schema.Struct({
+	id: Schema.Int,
+	body: Schema.String,
+});
+type CommentTrigger = typeof CommentTrigger.Type;
+
 const CheckPullRequest = Schema.TaggedStruct('CheckPullRequest', {
 	...JobTarget.fields,
 	prNumber: Schema.Int,
-	commentId: Schema.OptionFromNullOr(Schema.Int),
+	comment: Schema.OptionFromNullOr(CommentTrigger),
 });
 export type CheckPullRequest = typeof CheckPullRequest.Type;
 
@@ -104,8 +109,13 @@ const pickTarget = ({ repo, repoId, installationId, deliveryId }: JobTarget): Jo
 export const checkPullRequest = (
 	target: JobTarget,
 	prNumber: number,
-	commentId: Option.Option<number> = Option.none(),
-): CheckPullRequest => ({ _tag: 'CheckPullRequest', ...pickTarget(target), prNumber, commentId });
+	comment: Option.Option<CommentTrigger> = Option.none(),
+): CheckPullRequest => ({
+	_tag: 'CheckPullRequest',
+	...pickTarget(target),
+	prNumber,
+	comment,
+});
 
 export const checkRepo = (target: JobTarget): CheckRepo => ({
 	_tag: 'CheckRepo',

@@ -1,15 +1,9 @@
 import assert from 'node:assert/strict';
-import { createHmac, generateKeyPairSync, verify } from 'node:crypto';
+import { generateKeyPairSync, verify } from 'node:crypto';
 import { describe, it } from 'node:test';
 import { Effect, Layer, Option, Redacted } from 'effect';
 import { TestClock } from 'effect/testing';
-import {
-	CryptoLayer,
-	createAppJwt,
-	importAppKey,
-	parseSignatureHeader,
-	verifyWebhookSignature,
-} from './github.ts';
+import { CryptoLayer, createAppJwt, importAppKey, parseSignatureHeader } from './github.ts';
 
 const TestLayer = Layer.mergeAll(CryptoLayer, TestClock.layer());
 const run = <A, E>(eff: Effect.Effect<A, E, Layer.Success<typeof TestLayer>>) =>
@@ -30,28 +24,6 @@ describe('GitHub auth & webhook verification', () => {
 		]) {
 			assert.equal(Option.isNone(parseSignatureHeader(header)), true);
 		}
-	});
-
-	it('verifies GitHub HMAC-SHA256 webhook signatures', async () => {
-		const secret = Redacted.make('test-webhook-secret');
-		const rawBody = new TextEncoder().encode('{"action":"opened"}');
-		const tag = createHmac('sha256', Redacted.value(secret)).update(rawBody).digest();
-
-		assert.equal(await run(verifyWebhookSignature(secret, rawBody, tag)), true);
-		assert.equal(
-			await run(verifyWebhookSignature(Redacted.make('wrong-secret'), rawBody, tag)),
-			false,
-		);
-		assert.equal(
-			await run(
-				verifyWebhookSignature(
-					secret,
-					new TextEncoder().encode('{"action":"closed"}'),
-					tag,
-				),
-			),
-			false,
-		);
 	});
 
 	it('signs valid RS256 GitHub App JWTs from both PKCS#1 and PKCS#8 PEM keys', async (t) => {

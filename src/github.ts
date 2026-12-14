@@ -56,8 +56,6 @@ query($owner: String!, $name: String!, $pr: Int!, $after: String) {
         nodes {
           commit {
             oid
-            committedDate
-            committer { user { databaseId } }
             signature {
               isValid
               wasSignedByGitHub
@@ -105,10 +103,6 @@ const GraphQLSignature = Schema.Struct({
 const GraphQLCommitNode = Schema.Struct({
 	commit: Schema.Struct({
 		oid: Schema.String,
-		committedDate: Schema.DateTimeUtcFromString,
-		committer: Schema.OptionFromNullOr(
-			Schema.Struct({ user: Schema.OptionFromNullOr(GraphQLUserId) }),
-		),
 		signature: Schema.OptionFromNullOr(GraphQLSignature),
 		authors: Schema.Struct({
 			totalCount: Schema.Int,
@@ -147,10 +141,7 @@ const GraphQLCommitsResponse = Schema.Struct({
 });
 type GraphQLCommitsResponse = typeof GraphQLCommitsResponse.Type;
 
-const PathCommit = Schema.Struct({
-	sha: Schema.String,
-	commit: Schema.Struct({ committer: Schema.Struct({ date: Schema.DateTimeUtcFromString }) }),
-});
+const PathCommit = Schema.Struct({ sha: Schema.String });
 
 const CommentUrl = Schema.Struct({ html_url: Schema.OptionFromOptionalKey(Schema.String) });
 const PullRequestNumber = Schema.Struct({ number: Schema.Int });
@@ -257,19 +248,16 @@ const paginate = <A, E>(
 const toCommitUser = (actor: GraphQLActor): Option.Option<CommitUser> =>
 	Option.flatMap(actor.user, (u) => Option.map(u.databaseId, (id) => ({ id, login: u.login })));
 
-// A valid signature vouches only for its signer: the committer, for GitHub web-flow signatures.
+// GitHub web-flow signatures sign as GitHub rather than the author's key, so exclude them.
 const extractVerifiedAuthorId = (c: GraphQLCommitNode['commit']) =>
 	c.signature.pipe(
-		Option.filter((sig) => sig.isValid),
-		Option.flatMap((sig) =>
-			sig.wasSignedByGitHub ? Option.flatMap(c.committer, (cm) => cm.user) : sig.signer,
-		),
+		Option.filter((sig) => sig.isValid && !sig.wasSignedByGitHub),
+		Option.flatMap((sig) => sig.signer),
 		Option.flatMap((u) => u.databaseId),
 	);
 
 const toCommit = ({ commit: c }: GraphQLCommitNode): Commit => ({
 	sha: c.oid,
-	committedAt: c.committedDate,
 	verifiedAuthorId: extractVerifiedAuthorId(c),
 	authors: c.authors.nodes.map(toCommitUser),
 	authorsTruncated: c.authors.totalCount > c.authors.nodes.length,
@@ -342,10 +330,7 @@ const makeRepoClient = (authed: HttpClient.HttpClient, repo: string) => {
 					Effect.map(
 						flow(
 							Arr.head,
-							Option.map((c) => ({
-								sha: c.sha,
-								committedAt: c.commit.committer.date,
-							})),
+							Option.map((c) => c.sha),
 						),
 					),
 				),

@@ -13,7 +13,7 @@ export interface WorkerEnv {
 	readonly GITHUB_APP_PRIVATE_KEY: string;
 	readonly GITHUB_WEBHOOK_SECRET: string;
 	readonly ALLOWLIST?: string;
-	readonly PRIVACY_CONTACT?: string;
+	readonly PRIVACY_NOTICE_URL?: string;
 	readonly LOG_LEVEL?: string;
 }
 
@@ -60,6 +60,6 @@ export const handleQueue = (
 
 export default {
 	fetch: handleWebhook,
-	// Wrap handleQueue so Workers' ExecutionContext isn't passed as fetchFn.
+	// Wrap handleQueue so Cloudflare Workers does not pass ExecutionContext as fetchFn.
 	queue: (batch: MessageBatch<unknown>, env: WorkerEnv) => handleQueue(batch, env),
 };

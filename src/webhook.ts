@@ -1,6 +1,6 @@
 import { Array as Arr, Config, Effect, HashSet, Option, Schema, String as Str } from 'effect';
 import { Headers, HttpServerRequest, HttpServerResponse } from 'effect/http';
-import { CHECK_NAME, CLA_PATH, isAcceptanceComment, isBot, isOpen } from './cla.ts';
+import { CHECK_NAME, CLA_PATH, isActionableComment, isBot, isOpen } from './cla.ts';
 import { decodeUtf8Strict, parseSignatureHeader, verifyWebhookSignature } from './github.ts';
 import {
 	IssueComment,
@@ -43,18 +43,19 @@ const IssueCommentWebhook = Schema.Struct({
 		state: Schema.String,
 		pull_request: Schema.OptionFromOptionalKey(Schema.Unknown),
 	}),
-	// The acceptance and bot checks below need the model's trimmed body and user.
+	// The acceptance, authorship and bot checks below need the model's trimmed body and actor.
 	comment: Schema.Struct({
 		id: Schema.Int,
 		body: IssueComment.fields.body,
 		user: IssueComment.fields.user,
+		performed_via_github_app: IssueComment.fields.performed_via_github_app,
 	}),
 });
 
 const CheckRunWebhook = Schema.Struct({
 	...WebhookEnvelope.fields,
 	action: Schema.String,
-	// GitHub sends rerequested only to the app that created the run, and every CLA Accepted run
+	// GitHub sends rerequested only to the app that created the run, and every run this app creates
 	// carries its PR number in external_id.
 	check_run: Schema.Struct({
 		name: Schema.String,
@@ -121,15 +122,22 @@ const parseJobs = Effect.fnUntraced(function* (
 		}
 		case 'issue_comment': {
 			const ev = yield* decodeIssueCommentWebhook(rawJson);
-			const isAcceptance =
+			const isActionable =
 				ev.action === 'created' &&
 				Option.isSome(ev.issue.pull_request) &&
 				isOpen(ev.issue) &&
 				!Option.exists(ev.comment.user, isBot) &&
-				isAcceptanceComment(ev.comment.body);
-			if (!isAcceptance) return [];
+				Option.isNone(ev.comment.performed_via_github_app) &&
+				isActionableComment(ev.comment.body);
+			if (!isActionable) return [];
 			const target = jobTarget(ev, deliveryId);
-			return [checkPullRequest(target, ev.issue.number, Option.some(ev.comment.id))];
+			return [
+				checkPullRequest(
+					target,
+					ev.issue.number,
+					Option.some({ id: ev.comment.id, body: ev.comment.body }),
+				),
+			];
 		}
 		case 'check_run': {
 			const ev = yield* decodeCheckRunWebhook(rawJson);
@@ -161,10 +169,10 @@ const rejectSignature = Effect.logWarning('Rejected webhook: invalid signature')
 	Effect.as(json({ ok: false, error: 'Invalid signature' }, 401)),
 );
 
-const rejectBody = (message: string) =>
+const rejectBody = (error: string) =>
 	Effect.logWarning('Rejected webhook body').pipe(
-		Effect.annotateLogs({ error: message }),
-		Effect.as(json({ ok: false, error: message }, 400)),
+		Effect.annotateLogs({ error }),
+		Effect.as(json({ ok: false, error }, 400)),
 	);
 
 const handleDelivery = Effect.fn('handleDelivery')(
@@ -197,7 +205,7 @@ const handleDelivery = Effect.fn('handleDelivery')(
 	},
 	Effect.catchTags({
 		Utf8DecodeError: () => rejectBody('Invalid UTF-8 body'),
-		SchemaError: (err) => rejectBody(err.message),
+		SchemaError: () => rejectBody('Invalid webhook payload'),
 	}),
 	(effect, eventName, deliveryId) =>
 		effect.pipe(

@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { DateTime, Effect } from 'effect';
-import { ACCEPTANCE_PHRASE, hasActiveGrant, repoScope } from './cla.ts';
+import { acceptancePhrase, hasActiveGrant, repoScope } from './cla.ts';
 import { ClaStore } from './store.ts';
 import { createMemoryD1, insertEvent } from './test-helpers.ts';
 
 const CLA_SHA = 'a'.repeat(64);
+const CLA_ACCEPTANCE = acceptancePhrase(CLA_SHA);
 const REPO_ID = 1001;
 
 const acceptance = ({
@@ -23,7 +24,7 @@ const acceptance = ({
 	userId: 42,
 	prNumber,
 	commentId,
-	commentBody: ACCEPTANCE_PHRASE,
+	commentBody: CLA_ACCEPTANCE,
 	signedAt: DateTime.makeUnsafe(signedAt),
 });
 

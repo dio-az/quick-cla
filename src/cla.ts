@@ -2,7 +2,6 @@ import {
 	Array as Arr,
 	Data,
 	DateTime,
-	Filter,
 	HashMap,
 	HashSet,
 	Option,
@@ -28,18 +27,25 @@ import {
 
 const BOT_LOGIN = 'quick-cla[bot]';
 export const CLA_PATH = 'CLA.md';
-export const CHECK_NAME = 'CLA Accepted';
+export const CHECK_NAME = 'CLA Signed';
 export const COMMENT_MARKER = '<!-- quick-cla:status -->';
-export const ACCEPTANCE_PHRASE = 'I have read and accept the CLA.';
+const ACCEPTANCE_RE = /^I have read and hereby sign the CLA \(sha256 ([0-9a-f]{64})\)\.$/;
+const AUTHORSHIP_RE =
+	/^I confirm I authored the commits attributed to me in this pull request \(up to ([0-9a-f]{40}|[0-9a-f]{64})\)\.$/;
 // Caps keep comments and check summaries under GitHub's 65,535-character limit, and keep a spoofed
 // author list from notifying hundreds of accounts.
 const MAX_UNLINKED_DISPLAY = 20;
 const MAX_MENTIONS = 50;
 
+export const acceptancePhrase = (sha256: string) =>
+	`I have read and hereby sign the CLA (sha256 ${sha256}).`;
+export const authorshipPhrase = (headSha: string) =>
+	`I confirm I authored the commits attributed to me in this pull request (up to ${headSha}).`;
+
 export interface AuthorInfo {
 	readonly userId: number;
 	readonly login: string;
-	readonly latestUnverifiedThirdPartyAt: Option.Option<DateTime.Utc>;
+	readonly needsAuthorshipProof: boolean;
 }
 
 interface AuthorSummary {
@@ -66,14 +72,49 @@ export const isOpen = (item: { readonly state: string }) => item.state === 'open
 
 export const repoScope = (repoId: number) => `repo:${repoId}`;
 
-export const isAcceptanceComment = (body: string) => body === ACCEPTANCE_PHRASE;
+export const parseAcceptedSha = flow(Str.match(ACCEPTANCE_RE), Option.flatMap(Arr.get(1)));
+export const parseConfirmedHead = flow(Str.match(AUTHORSHIP_RE), Option.flatMap(Arr.get(1)));
+export const isActionableComment = (body: string) =>
+	Option.isSome(parseAcceptedSha(body)) || Option.isSome(parseConfirmedHead(body));
 
-// A comment an app posts with a contributor's token doesn't show that contributor's assent.
-export const isPersonalAcceptance = (comment: IssueComment) =>
-	Option.isNone(comment.performed_via_github_app) && isAcceptanceComment(comment.body);
+// A comment edited after creation or posted by an app with a contributor's token cannot prove assent.
+const isUneditedPersonalComment = (comment: IssueComment) =>
+	Option.isNone(comment.performed_via_github_app) &&
+	DateTime.Equivalence(comment.created_at, comment.updated_at);
+const personalMatch = (parse: (body: string) => Option.Option<string>) => (comment: IssueComment) =>
+	isUneditedPersonalComment(comment) ? parse(comment.body) : Option.none();
+export const personalAcceptedSha = personalMatch(parseAcceptedSha);
+export const personalConfirmedHead = personalMatch(parseConfirmedHead);
 
-export const renderWrongAuthorReply = (login: string) =>
-	`@${login}, your GitHub account is not listed as a commit author on this pull request. Only listed commit authors can accept the CLA for their own commits (if your commit email isn't linked to this account, add it in GitHub settings first).`;
+const privacyInline = (url: Option.Option<string>) =>
+	Option.match(url, {
+		onNone: () => '',
+		onSome: (href) => ` See the [privacy notice](${href}).`,
+	});
+
+const privacyParagraph = (url: Option.Option<string>, suffix = '.') =>
+	Option.match(url, {
+		onNone: () => [],
+		onSome: (href) => ['', `See the [privacy notice](${href})${suffix}`],
+	});
+
+export const renderWrongAuthorReply = (login: string, privacyNoticeUrl: Option.Option<string>) =>
+	`@${login}, Quick CLA did not record your signature. This account does not appear as a commit author who must sign on this pull request. If your commit email is not linked to this account, add and verify it in GitHub Settings → Emails. Then sign again in a new comment.${privacyInline(privacyNoticeUrl)}`;
+
+export const renderStaleVersionReply = (
+	login: string,
+	claUrl: string,
+	sha256: string,
+	privacyNoticeUrl: Option.Option<string>,
+) =>
+	[
+		`@${login}, Quick CLA did not record your signature. Read the [Contributor License Agreement](${claUrl}). Then post a new comment with the line below:`,
+		'',
+		'```text',
+		acceptancePhrase(sha256),
+		'```',
+		...privacyParagraph(privacyNoticeUrl),
+	].join('\n');
 
 const grantKey = (scope: string, uid: number, sha: string): GrantKey => [scope, uid, sha];
 
@@ -98,9 +139,6 @@ export const projectEvents = (events: ReadonlyArray<ClaEvent>): Coverage =>
 
 export const hasActiveGrant = (coverage: Coverage, scope: string, uid: number, sha: string) =>
 	HashSet.has(coverage, grantKey(scope, uid, sha));
-
-// Option.makeOrder sorts None first, so max returns the later of two optional times.
-const latest = Order.max(Option.makeOrder<DateTime.Utc>(DateTime.Order));
 
 interface AuthorRow {
 	readonly commit: Commit;
@@ -134,11 +172,7 @@ const toAuthorInfo = (
 	return {
 		userId: user.id,
 		login: user.login,
-		latestUnverifiedThirdPartyAt: Arr.reduce(rows, Option.none<DateTime.Utc>(), (acc, r) =>
-			hasAuthorshipProof(r.commit, user.id, prAuthorId)
-				? acc
-				: latest(acc, Option.some(r.commit.committedAt)),
-		),
+		needsAuthorshipProof: rows.some((r) => !hasAuthorshipProof(r.commit, user.id, prAuthorId)),
 	};
 };
 
@@ -174,13 +208,16 @@ export const collectAuthors = (
 	};
 };
 
-const latestConfirmationByUser = (comments: ReadonlyArray<IssueComment>) =>
-	Arr.reduce(comments, HashMap.empty<number, DateTime.Utc>(), (acc, c) =>
-		Option.isSome(c.user) && isPersonalAcceptance(c)
-			? HashMap.modifyAt(acc, c.user.value.id, (prev) =>
-					latest(prev, Option.some(c.created_at)),
-				)
-			: acc,
+const confirmedUsersForHead = (comments: ReadonlyArray<IssueComment>, headSha: string) =>
+	pipe(
+		comments,
+		Arr.map((c) =>
+			Option.isSome(c.user) && Option.contains(personalConfirmedHead(c), headSha)
+				? Option.some(c.user.value.id)
+				: Option.none(),
+		),
+		Arr.getSomes,
+		HashSet.fromIterable,
 	);
 
 const mentions = (authors: ReadonlyArray<AuthorInfo>) => {
@@ -193,72 +230,93 @@ const mentions = (authors: ReadonlyArray<AuthorInfo>) => {
 };
 const section = (condition: boolean, lines: ReadonlyArray<string>) =>
 	condition ? [...lines, ''] : [];
+
 const renderUnlinkedLines = (unlinked: ReadonlyArray<string>) => {
 	const visible = unlinked.slice(0, MAX_UNLINKED_DISPLAY);
 	const remaining = unlinked.length - visible.length;
 	return [
-		'**Unlinked commit author(s):** GitHub could not link an author or co-author on each commit below to a GitHub account:',
+		'**Unlinked commit authors:** GitHub did not link an author or co-author on these commits to a GitHub account:',
 		'```text',
 		...visible,
 		...(remaining > 0 ? [`... and ${remaining} more`] : []),
 		'```',
 		'',
-		'Link the email in GitHub settings (or amend the commit), then click **Re-run** on the check.',
+		'Add and verify the commit email in GitHub Settings → Emails, or amend the commits to a linked address. Then click **Re-run** on `CLA Signed`.',
 	];
 };
 
-const renderPrivacyNotice = (privacyContact: Option.Option<string>) => [
-	'<details><summary>What we store when you accept</summary>',
+const renderPrivacyFooter = (privacyNoticeUrl: Option.Option<string>) => [
+	'<details><summary>What we store when you sign</summary>',
 	'',
-	`To prove who accepted which agreement, we store your numeric GitHub user ID, this repository and pull request, the comment ID, acceptance text and timestamp, and the SHA-256 hash of the agreement in an append-only ledger in the EU. We keep this while the project uses your contribution and for 3 years after to defend the project's rights, and we do not store your email address, real name, or IP address.${Option.match(privacyContact, { onNone: () => '', onSome: (c) => ` Contact: ${c}.` })}`,
+	'When Quick CLA records your signature, it saves a copy of the CLA and writes these details to an append-only ledger:',
+	'',
+	'- Your GitHub user ID',
+	'- This repository and pull request',
+	'- The ID, text, and time of your comment',
+	'- The SHA-256 hash of the CLA version that you signed, and whether the grant is active or revoked',
 	'</details>',
+	...privacyParagraph(privacyNoticeUrl, ' for data handling and your right to object.'),
 ];
 
 const renderComment = ({
 	passed,
 	claUrl,
+	claSha256,
+	headSha,
 	truncated,
 	authorsTruncated,
 	missing,
 	needsProof,
 	unlinked,
-	privacyContact,
+	privacyNoticeUrl,
 }: {
 	readonly passed: boolean;
 	readonly claUrl: string;
+	readonly claSha256: string;
+	readonly headSha: string;
 	readonly truncated: boolean;
 	readonly authorsTruncated: boolean;
 	readonly missing: ReadonlyArray<AuthorInfo>;
 	readonly needsProof: ReadonlyArray<AuthorInfo>;
 	readonly unlinked: ReadonlyArray<string>;
-	readonly privacyContact: Option.Option<string>;
+	readonly privacyNoticeUrl: Option.Option<string>;
 }) =>
 	passed
-		? `${COMMENT_MARKER}\nCLA check passed for this pull request ([Contributor License Agreement](${claUrl})). Thank you!`
+		? `${COMMENT_MARKER}\nCLA check passed ([Contributor License Agreement](${claUrl}), sha256 \`${claSha256}\`). Thank you!${privacyInline(privacyNoticeUrl)}`
 		: [
 				COMMENT_MARKER,
-				`Before this pull request can be merged, every commit author (including co-authors) must accept the [Contributor License Agreement](${claUrl}).`,
+				`To pass this check, every required commit author and co-author must sign the [Contributor License Agreement](${claUrl}).`,
 				'',
 				...section(truncated, [
-					'**Too many commits:** GitHub listed fewer commits than this pull request has, so not every commit author could be verified. Squash or split this pull request.',
+					'**Incomplete commit list:** GitHub returned fewer commits than this pull request reports. Squash or split this pull request.',
 				]),
 				...section(authorsTruncated, [
-					'**Too many commit authors:** One or more commits list more than 20 authors/co-authors, so not all authors could be verified. Split those commits so every author can be checked.',
+					'**Too many commit authors:** One or more commits list more than 20 authors and co-authors. Split those commits and keep all authors and co-authors.',
 				]),
 				...section(missing.length > 0, [
-					`**Pending acceptance:** ${mentions(missing)}`,
+					`**Pending signature:** ${mentions(missing)}`,
 					'',
-					'Comment on this pull request with:',
+					'Contributing on behalf of a company? Confirm you have permission to sign before commenting.',
+					'',
+					'Quick CLA reuses your signature in this repository while this CLA version is current. To sign, comment with the line below:',
 					'',
 					'```text',
-					ACCEPTANCE_PHRASE,
+					acceptancePhrase(claSha256),
 					'```',
 				]),
 				...section(needsProof.length > 0, [
-					`**Authorship confirmation needed:** ${mentions(needsProof)} accepted the CLA, but their commits on this PR are not GitHub-verified and were opened by another user. Sign those commits or comment \`${ACCEPTANCE_PHRASE}\` from that account to confirm authorship.`,
+					`**Authorship confirmation needed:** ${mentions(needsProof)}`,
+					'',
+					'This pull request includes unverified commits under your account. If you authored those commits, comment with the line below:',
+					'',
+					'```text',
+					authorshipPhrase(headSha),
+					'```',
+					'',
+					'You can also push GitHub-verified commits instead. If you did not author those commits, tell a maintainer and do not confirm.',
 				]),
 				...section(unlinked.length > 0, renderUnlinkedLines(unlinked)),
-				...renderPrivacyNotice(privacyContact),
+				...renderPrivacyFooter(privacyNoticeUrl),
 			].join('\n');
 
 const decideCommentAction = (
@@ -281,6 +339,31 @@ export interface Evaluation {
 	readonly statusUrl: Option.Option<string>;
 }
 
+export const claBlobUrl = (repo: string, ref: string) =>
+	`https://github.com/${repo}/blob/${ref}/${CLA_PATH}`;
+
+const renderFailureTitle = ({
+	missing,
+	needsProof,
+	unlinked,
+	incomplete,
+}: {
+	readonly missing: number;
+	readonly needsProof: number;
+	readonly unlinked: number;
+	readonly incomplete: boolean;
+}) => {
+	const when = (condition: boolean, label: string) =>
+		condition ? Option.some(label) : Option.none();
+	const parts = Arr.getSomes([
+		when(missing > 0, `${missing} to sign`),
+		when(needsProof > 0, `${needsProof} to confirm authorship`),
+		when(unlinked > 0, `${unlinked} unlinked ${unlinked === 1 ? 'commit' : 'commits'}`),
+		when(incomplete, 'incomplete commit data'),
+	]);
+	return `CLA action required (${parts.join(', ')})`;
+};
+
 export const evaluate = ({
 	pr,
 	commitCount,
@@ -290,9 +373,9 @@ export const evaluate = ({
 	repo,
 	repoId,
 	agreement,
-	privacyContact,
+	privacyNoticeUrl,
 }: {
-	readonly pr: Pick<PullRequest, 'commits'>;
+	readonly pr: Pick<PullRequest, 'commits' | 'head'>;
 	readonly commitCount: number;
 	readonly summary: AuthorSummary;
 	readonly comments: ReadonlyArray<IssueComment>;
@@ -300,50 +383,46 @@ export const evaluate = ({
 	readonly repo: string;
 	readonly repoId: number;
 	readonly agreement: Pick<Agreement, 'ref' | 'sha256'>;
-	readonly privacyContact: Option.Option<string>;
+	readonly privacyNoticeUrl: Option.Option<string>;
 }): Evaluation => {
-	// An unlisted commit could hide an author, so a PR with unlisted commits fails the check.
+	// An unlisted commit can hide an author, so a PR with unlisted commits fails the check.
 	const truncated = pr.commits > commitCount;
-	const confirmations = latestConfirmationByUser(comments);
 	const scope = repoScope(repoId);
 	const claSha256 = agreement.sha256;
+	const confirmed = confirmedUsersForHead(comments, pr.head.sha);
 
 	const isCovered = (info: AuthorInfo) => hasActiveGrant(coverage, scope, info.userId, claSha256);
 
-	const [covered, missing] = pipe(
+	const sorted = pipe(
 		HashMap.toValues(summary.authors),
 		Arr.sortWith((a) => a.login.toLowerCase(), Order.String),
-		Arr.partition(Filter.fromPredicate(isCovered)),
 	);
-	// A confirmation covers only commits dated at or before it.
-	const needsProof = covered.filter((a) =>
-		Option.exists(
-			a.latestUnverifiedThirdPartyAt,
-			(commitAt) =>
-				!Option.exists(HashMap.get(confirmations, a.userId), (confirmedAt) =>
-					DateTime.isGreaterThanOrEqualTo(confirmedAt, commitAt),
-				),
-		),
+	const missing = sorted.filter(Predicate.not(isCovered));
+	// Every author with unverified third-party commits needs an explicit confirmation for this head,
+	// even when they also still need to sign the CLA.
+	const needsProof = sorted.filter(
+		(a) => a.needsAuthorshipProof && !HashSet.has(confirmed, a.userId),
 	);
 
-	const pendingCount =
-		missing.length +
-		needsProof.length +
-		summary.unlinked.length +
-		(truncated ? 1 : 0) +
-		(summary.authorsTruncated ? 1 : 0);
-	const passed = pendingCount === 0;
-	// Link the pinned commit, so the reader sees the version they accept.
-	const claUrl = `https://github.com/${repo}/blob/${agreement.ref}/${CLA_PATH}`;
+	const passed =
+		missing.length === 0 &&
+		needsProof.length === 0 &&
+		summary.unlinked.length === 0 &&
+		!truncated &&
+		!summary.authorsTruncated;
+	// Link the pinned commit, so the reader sees the version they sign.
+	const claUrl = claBlobUrl(repo, agreement.ref);
 	const body = renderComment({
 		passed,
 		claUrl,
+		claSha256,
+		headSha: pr.head.sha,
 		truncated,
 		authorsTruncated: summary.authorsTruncated,
 		missing,
 		needsProof,
 		unlinked: summary.unlinked,
-		privacyContact,
+		privacyNoticeUrl,
 	});
 	const statusComment = Arr.findFirst(
 		comments,
@@ -354,8 +433,13 @@ export const evaluate = ({
 		conclusion: passed ? 'success' : 'action_required',
 		output: {
 			title: passed
-				? 'All commit authors accepted the CLA'
-				: `CLA action required (${pendingCount} pending)`,
+				? 'CLA check passed'
+				: renderFailureTitle({
+						missing: missing.length,
+						needsProof: needsProof.length,
+						unlinked: summary.unlinked.length,
+						incomplete: truncated || summary.authorsTruncated,
+					}),
 			summary: body,
 		},
 		commentAction: decideCommentAction(statusComment, passed, body),
