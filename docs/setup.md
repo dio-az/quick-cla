@@ -3,7 +3,7 @@
 Each deployment runs one GitHub App with a Cloudflare Worker, queues, and D1 database serving every installed repository. Requires Node.js 26, a Cloudflare account, and a domain on Cloudflare for your webhook.
 
 > [!IMPORTANT]
-> This repository is configured for `quick-cla.dio-az.dev`. Before deploying your own instance, replace the D1 database ID, domain, `BOT_LOGIN`, `PRIVACY_NOTICE_URL`, and the `production` URL in `.github/workflows/main.yml`.
+> This repository is configured for `quick-cla.dio-az.dev` and names Diogo Azevedo as data controller in `public/privacy.html`. Before deploying your own instance, replace the D1 database ID, domain, `BOT_LOGIN`, `PRIVACY_NOTICE_URL`, `public/privacy.html`, and the `production` URL in `.github/workflows/main.yml`.
 
 ## 1. Create the database and queues
 
@@ -41,7 +41,7 @@ Note the Client ID, generate a private key (`.pem`), and install the app on the 
 
 1. In `wrangler.jsonc`, set `route.pattern` to your domain (`custom_domain: true`).
 2. In `src/cla.ts`, set `BOT_LOGIN` to `<your-app-slug>[bot]` so Quick CLA finds its status comment.
-3. Replace or remove `PRIVACY_NOTICE_URL` in `wrangler.jsonc`.
+3. Replace `public/privacy.html` and `PRIVACY_NOTICE_URL`, or remove `build` and `assets` from `wrangler.jsonc` and unset `PRIVACY_NOTICE_URL`.
 4. Deploy and set the three required secrets:
 
 ```sh

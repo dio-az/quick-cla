@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>Quick CLA privacy notice</title>
+		<meta name="author" content="Diogo Azevedo" />
+		<meta
+			name="description"
+			content="How the Quick CLA GitHub App handles contributors' personal data."
+		/>
+		<link rel="canonical" href="https://quick-cla.dio-az.dev/privacy" />
+		<meta name="color-scheme" content="dark light" />
+		<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+		<style>
+			:root {
+				--bg: #0a0b0e;
+				--bg-glow: rgba(94, 158, 255, 0.065);
+				--text: #f3f5f8;
+				--secondary: #8b949e;
+				--muted: #666f7d;
+				--border: rgba(255, 255, 255, 0.095);
+				--pill-bg: rgba(255, 255, 255, 0.045);
+				--pill-border: rgba(255, 255, 255, 0.11);
+				--accent: #6ea8fe;
+				--sans:
+					-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Segoe UI',
+					system-ui, sans-serif;
+				--mono: 'SF Mono', ui-monospace, 'JetBrains Mono', Menlo, Consolas, monospace;
+			}
+			@media (prefers-color-scheme: light) {
+				:root {
+					--bg: #fafafa;
+					--bg-glow: rgba(37, 99, 235, 0.045);
+					--text: #111318;
+					--secondary: #656d76;
+					--muted: #8a92a1;
+					--border: rgba(17, 19, 24, 0.095);
+					--pill-bg: rgba(17, 19, 24, 0.035);
+					--pill-border: rgba(17, 19, 24, 0.11);
+					--accent: #2563eb;
+				}
+			}
+			* {
+				box-sizing: border-box;
+			}
+			body {
+				min-height: 100dvh;
+				margin: 0;
+				padding: 56px 20px 64px;
+				background-color: var(--bg);
+				background-image: radial-gradient(
+					680px 420px at 50% 0%,
+					var(--bg-glow),
+					transparent 70%
+				);
+				color: var(--text);
+				font: 16px/1.65 var(--sans);
+				-webkit-font-smoothing: antialiased;
+			}
+			main {
+				max-width: 640px;
+				margin: 0 auto;
+			}
+			h1 {
+				font-size: 32px;
+				font-weight: 600;
+				letter-spacing: -0.035em;
+				line-height: 1.15;
+				margin: 0 0 8px;
+			}
+			h2 {
+				font-size: 18px;
+				font-weight: 600;
+				letter-spacing: -0.015em;
+				margin: 32px 0 8px;
+			}
+			p,
+			ul {
+				margin: 0 0 12px;
+			}
+			ul {
+				padding-left: 20px;
+			}
+			li + li {
+				margin-top: 6px;
+			}
+			a {
+				color: var(--accent);
+				text-underline-offset: 3px;
+				text-decoration-thickness: 1px;
+			}
+			a:focus-visible {
+				outline: 2px solid var(--accent);
+				outline-offset: 3px;
+				border-radius: 3px;
+			}
+			code {
+				font-family: var(--mono);
+				font-size: 13px;
+				padding: 1px 6px;
+				border-radius: 6px;
+				background: var(--pill-bg);
+				border: 1px solid var(--pill-border);
+			}
+			.updated {
+				font-family: var(--mono);
+				font-size: 13px;
+				color: var(--secondary);
+			}
+			footer {
+				margin-top: 44px;
+				padding-top: 16px;
+				border-top: 1px solid var(--border);
+				display: flex;
+				align-items: center;
+				justify-content: space-between;
+				font-family: var(--mono);
+				font-size: 12px;
+				color: var(--muted);
+			}
+			footer a {
+				color: var(--muted);
+				text-decoration: none;
+				transition: color 140ms ease;
+			}
+			footer a:hover {
+				color: var(--secondary);
+			}
+		</style>
+	</head>
+	<body>
+		<main>
+			<h1>Quick CLA privacy notice</h1>
+			<p class="updated">Last updated 14 December 2026</p>
+
+			<p>
+				<a href="https://github.com/dio-az/quick-cla">Quick CLA</a> adds a Contributor
+				License Agreement (CLA) check (<code>CLA Signed</code>) to pull requests on
+				repositories where it is installed and <code>CLA.md</code> exists. Diogo Azevedo
+				runs this deployment and is the data controller (<a href="mailto:hi@dio-az.dev"
+					>hi@dio-az.dev</a
+				>).
+			</p>
+
+			<h2>Data we process</h2>
+			<ul>
+				<li>
+					<strong>Signing ledger:</strong> when Quick CLA accepts a signing comment on an
+					open pull request, it saves the signed <code>CLA.md</code> and records your
+					GitHub user ID, repository ID, pull request number, comment ID, comment text,
+					comment creation time, recording time, CLA SHA-256 hash, and whether the
+					signature is granted or revoked.
+				</li>
+				<li>
+					<strong>Checking pull requests:</strong> Quick CLA receives GitHub webhooks and
+					reads pull request, commit author, commit signature, and comment data from
+					GitHub (public or access-restricted according to repository visibility). People
+					who can view the repository can see the check result, which accounts still need
+					to sign or confirm authorship, and short commit IDs for unlinked authors. In a
+					public repository, this information is public.
+				</li>
+				<li>
+					<strong>Queues, logs, and traces:</strong> queued jobs carry repository and pull
+					request identifiers plus the trimmed text of actionable comments (failed jobs
+					can move to a dead-letter queue). Operational logs and traces record repository
+					names, pull request numbers, delivery IDs, request paths, and errors.
+				</li>
+			</ul>
+
+			<h2>Purposes and legal bases</h2>
+			<p>
+				We record signatures to document license rights and, where you sign an agreement
+				directly, perform the CLA (GDPR Art. 6(1)(b), 6(1)(f)). Checking pull requests and
+				keeping queues, logs, and traces rely on our legitimate interest in clear licensing,
+				authorship verification, and running the service (Art. 6(1)(f)). Signing is optional
+				and not required by law. If a repository requires <code>CLA Signed</code>, GitHub
+				blocks merging until the check passes.
+			</p>
+
+			<h2>Recipients and retention</h2>
+			<ul>
+				<li>
+					<strong>Cloudflare</strong> hosts the Worker, this static page, D1, and queues
+					under its
+					<a href="https://www.cloudflare.com/cloudflare-customer-dpa/"
+						>Data Processing Addendum</a
+					>. D1 and queues are hosted in the EU. The Worker processes webhook and pull
+					request data globally, and logs and traces may be processed outside the EEA
+					under Cloudflare's DPA safeguards (Data Privacy Framework and EU Standard
+					Contractual Clauses).
+				</li>
+				<li>
+					<strong>GitHub</strong> supplies pull request data and displays checks and
+					comments, processing data outside the EEA (including the United States) under
+					its
+					<a
+						href="https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement"
+						>privacy statement</a
+					>.
+				</li>
+				<li>
+					<strong>Retention:</strong> ledger records stay in D1 as long as needed to
+					document license rights. Logs, traces, queue messages, and D1 recovery snapshots
+					expire on Cloudflare's plan and queue retention windows.
+				</li>
+			</ul>
+
+			<h2>Your rights</h2>
+			<p>
+				Under the GDPR, you may request access, correction, erasure, restriction, or
+				portability where applicable (Art. 20). Email
+				<a href="mailto:hi@dio-az.dev">hi@dio-az.dev</a> with your GitHub account (or the
+				signing comment link if the account was deleted). We may ask for proof of ownership
+				and cannot act on requests we cannot verify. We may also keep records necessary for
+				legal claims (Art. 17(3)(e)), such as signatures for merged contributions.
+			</p>
+			<p>
+				<strong>Right to object (Art. 21):</strong> you may object at any time to
+				legitimate-interest processing, or ask us to review a check result you believe is
+				wrong, by emailing <a href="mailto:hi@dio-az.dev">hi@dio-az.dev</a>. You may also
+				complain to an
+				<a href="https://www.edpb.europa.eu/about-edpb/about-edpb/members_en"
+					>EU supervisory authority</a
+				>.
+			</p>
+
+			<footer>
+				<span>&copy; 2026 DIO</span>
+				<a href="https://dio-az.dev/">dio-az.dev</a>
+			</footer>
+		</main>
+	</body>
+</html>

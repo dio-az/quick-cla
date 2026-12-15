@@ -1,4 +1,4 @@
-<img src="assets/logo.svg" alt="Quick CLA logo" width="96">
+<img src="public/favicon.svg" alt="Quick CLA logo" width="96">
 
 # Quick CLA
 

@@ -3,6 +3,7 @@
 	"private": true,
 	"type": "module",
 	"scripts": {
+		"build": "node scripts/build.js",
 		"test": "node --test src/*.test.ts",
 		"typecheck": "effect-tsgo tsc",
 		"lint": "oxlint",
@@ -24,6 +25,7 @@
 		"@commitlint/config-conventional": "^21.3.0",
 		"@effect/tsgo": "^0.77.1",
 		"@types/node": "^26.6.11",
+		"html-minifier-terser": "^7.2.0",
 		"lefthook": "^2.3.2",
 		"oxfmt": "^0.82.0",
 		"oxlint": "^1.97.0",

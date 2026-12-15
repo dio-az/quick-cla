@@ -13,6 +13,14 @@
 			"enabled": true
 		}
 	},
+	"build": {
+		"command": "npm run build",
+		"watch_dir": "public"
+	},
+	"assets": {
+		"directory": "./dist",
+		"html_handling": "drop-trailing-slash"
+	},
 	"route": {
 		"pattern": "quick-cla.dio-az.dev",
 		"custom_domain": true
