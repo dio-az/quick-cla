@@ -271,7 +271,7 @@ const renderComment = ({
 	readonly privacyNoticeUrl: Option.Option<string>;
 }) =>
 	passed
-		? `${COMMENT_MARKER}\nCLA check passed ([Contributor License Agreement](${claUrl}), sha256 \`${claSha256}\`). Thank you!${privacyInline(privacyNoticeUrl)}`
+		? `CLA check passed ([Contributor License Agreement](${claUrl}), sha256 \`${claSha256}\`). Thank you!${privacyInline(privacyNoticeUrl)}`
 		: [
 				COMMENT_MARKER,
 				`To pass this check, every required commit author and co-author must sign the [Contributor License Agreement](${claUrl}).`,

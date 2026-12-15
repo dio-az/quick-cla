@@ -183,16 +183,20 @@ describe('projectEvents', () => {
 });
 
 describe('evaluate', () => {
-	it('leaves an unchanged status comment alone and reuses its URL', () => {
+	it('reuses a pending status comment, closes it on pass, and opens a new one on later failure', () => {
 		const commits = [commit(HEAD_SHA)];
-		const ownBot = issueComment(9001, bodyOf(runEval({ commits })), {
-			uid: 99999,
-			login: 'quick-cla[bot]',
-			type: 'Bot',
-		});
-		const unchanged = runEval({ commits, comments: [ownBot] });
+		const bot = { uid: 99999, login: 'quick-cla[bot]', type: 'Bot' };
+		const pending = issueComment(9001, bodyOf(runEval({ commits })), bot);
+
+		const unchanged = runEval({ commits, comments: [pending] });
 		assert.equal(unchanged.commentAction._tag, 'None');
-		assert.deepEqual(unchanged.statusUrl, ownBot.html_url);
+		assert.deepEqual(unchanged.statusUrl, pending.html_url);
+
+		const passed = runEval({ commits, comments: [pending], events: [aliceGrant] });
+		assert.equal(passed.commentAction._tag, 'Update');
+
+		const closed = issueComment(9001, passed.commentAction.body, bot);
+		assert.equal(runEval({ commits, comments: [closed] }).commentAction._tag, 'Create');
 	});
 
 	it('ignores status-comment markers posted by humans and other bots', () => {
