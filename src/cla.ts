@@ -98,7 +98,7 @@ const privacyParagraph = (url: Option.Option<string>, suffix = '.') =>
 	});
 
 export const renderWrongAuthorReply = (login: string, privacyNoticeUrl: Option.Option<string>) =>
-	`@${login}, Quick CLA did not record your signature. This account does not appear as a commit author who must sign on this pull request. If your commit email is not linked to this account, add and verify it in GitHub Settings → Emails. Then sign again in a new comment.${privacyInline(privacyNoticeUrl)}`;
+	`@${login}, Quick CLA didn't record your signature. Your account has no commits that need a signature on this pull request. If your commit email isn't linked to it, add and verify it in GitHub Settings → Emails, then sign again in a new comment.${privacyInline(privacyNoticeUrl)}`;
 
 export const renderStaleVersionReply = (
 	login: string,
@@ -107,7 +107,7 @@ export const renderStaleVersionReply = (
 	privacyNoticeUrl: Option.Option<string>,
 ) =>
 	[
-		`@${login}, Quick CLA did not record your signature. Read the [Contributor License Agreement](${claUrl}). Then post a new comment with the line below:`,
+		`@${login}, that signature is for a different CLA version, so Quick CLA didn't record it. Read the current [Contributor License Agreement](${claUrl}) and post a new comment with:`,
 		'',
 		'```text',
 		acceptancePhrase(sha256),
@@ -271,10 +271,10 @@ const renderComment = ({
 	readonly privacyNoticeUrl: Option.Option<string>;
 }) =>
 	passed
-		? `CLA check passed ([Contributor License Agreement](${claUrl}), sha256 \`${claSha256}\`). Thank you!${privacyInline(privacyNoticeUrl)}`
+		? `CLA check passed ([Contributor License Agreement](${claUrl}), sha256 \`${claSha256}\`). Thanks!${privacyInline(privacyNoticeUrl)}`
 		: [
 				COMMENT_MARKER,
-				`To pass this check, every required commit author and co-author must sign the [Contributor License Agreement](${claUrl}).`,
+				`To pass this check, every required commit author and co-author needs to sign the [Contributor License Agreement](${claUrl}).`,
 				'',
 				...section(truncated, [
 					'**Incomplete commit list:** GitHub returned fewer commits than this pull request reports. Squash or split this pull request.',
@@ -285,9 +285,9 @@ const renderComment = ({
 				...section(missing.length > 0, [
 					`**Pending signature:** ${mentions(missing)}`,
 					'',
-					'Contributing on behalf of a company? Confirm you have permission to sign before commenting.',
+					'Contributing on behalf of a company? Make sure you have permission to sign first.',
 					'',
-					'Quick CLA reuses your signature in this repository while this CLA version is current. To sign, comment with the line below:',
+					'Your signature covers your pull requests in this repository until the CLA changes. To sign, comment with:',
 					'',
 					'```text',
 					acceptancePhrase(claSha256),
@@ -296,18 +296,18 @@ const renderComment = ({
 				...section(needsProof.length > 0, [
 					`**Authorship confirmation needed:** ${mentions(needsProof)}`,
 					'',
-					'This pull request includes unverified commits under your account. If you authored those commits, comment with the line below:',
+					'This pull request includes unverified commits under your account. If you wrote them, comment with:',
 					'',
 					'```text',
 					authorshipPhrase(headSha),
 					'```',
 					'',
-					'You can also push GitHub-verified commits instead. If you did not author those commits, tell a maintainer and do not confirm.',
+					"You can also push GitHub-verified commits instead. If you didn't write them, let a maintainer know and don't confirm.",
 				]),
 				...section(unlinked.length > 0, [
 					`**Unlinked commit authors:** ${commitLinks(repo, unlinked)}`,
 					'',
-					'GitHub did not link an author or co-author on these commits to a GitHub account. Add and verify the commit email in GitHub Settings → Emails, or amend the commits to a linked address. Then click **Re-run** on `CLA Signed`.',
+					"GitHub didn't link an author or co-author on these commits to an account. Add and verify the commit email in GitHub Settings → Emails, or amend the commits to a linked address, then click **Re-run** on `CLA Signed`.",
 				]),
 				...renderPrivacyFooter(privacyNoticeUrl),
 			].join('\n');

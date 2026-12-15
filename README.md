@@ -9,7 +9,7 @@ Quick CLA adds a `CLA Signed` check to pull requests in repositories you opt in.
 ## Why Quick CLA
 
 - **One comment to sign.** Contributors post the line Quick CLA shows them, such as `I have read and hereby sign the CLA (sha256 72c852079a66679c9dc9f301ad6752f4a25d4a2eff8d3d59bec511c498b174f6).`
-- **Every author covered.** Quick CLA checks commit authors and `Co-authored-by` trailers. A commit GitHub cannot assign to an account fails the check until its author links the email.
+- **Every author covered.** Quick CLA checks commit authors and `Co-authored-by` trailers. A commit GitHub can't link to an account fails the check until its author links the email.
 - **Versioned agreements.** Signatures pin the exact `CLA.md` text by SHA-256 hash, and the status comment links to that commit. Editing `CLA.md` triggers re-checks for open pull requests.
 - **Minimal data.** An append-only ledger stores the contributor's GitHub user ID, signing comment, timestamps, and agreement snapshot. Quick CLA matches contributors by GitHub account ID.
 - **One file to opt in.** Adding `CLA.md` on the default branch enables Quick CLA on an installed repository.
@@ -27,22 +27,22 @@ Quick CLA adds a `CLA Signed` check to pull requests in repositories you opt in.
 
 When a pull request needs your signature, Quick CLA posts a comment like this:
 
-> To pass this check, every required commit author and co-author must sign the [Contributor License Agreement](CLA.md).
+> To pass this check, every required commit author and co-author needs to sign the [Contributor License Agreement](CLA.md).
 >
 > **Pending signature:** @alice
 >
-> Contributing on behalf of a company? Confirm you have permission to sign before commenting.
+> Contributing on behalf of a company? Make sure you have permission to sign first.
 >
-> Quick CLA reuses your signature in this repository while this CLA version is current. To sign, comment with the line below:
+> Your signature covers your pull requests in this repository until the CLA changes. To sign, comment with:
 >
 > ```text
 > I have read and hereby sign the CLA (sha256 72c852079a66679c9dc9f301ad6752f4a25d4a2eff8d3d59bec511c498b174f6).
 > ```
 
-Quick CLA records only new, unedited comments from your account, ignoring bots and GitHub Apps. It records your signature, reacts with 🎉, and updates the check.
+Quick CLA only accepts new, unedited comments from your account, ignoring bots and GitHub Apps. It records your signature, reacts with 🎉, and updates the check.
 
 - **Unlinked commits:** Add and verify the commit email in GitHub Settings → Emails, or amend the commit to a linked address, then click **Re-run**.
-- **Authorship confirmation:** For unverified commits in another author's pull request, post the confirmation line Quick CLA shows or push GitHub-verified signed commits. A new commit requires a fresh confirmation.
+- **Authorship confirmation:** For unverified commits in another author's pull request, post the confirmation line Quick CLA shows or push GitHub-verified commits. A new commit requires a fresh confirmation.
 - **Privacy:** Status comments summarize what Quick CLA stores when you sign and link to the operator's privacy notice when configured.
 
 ## Documentation

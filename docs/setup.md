@@ -69,16 +69,16 @@ For CI deploys via [`.github/workflows/main.yml`](../.github/workflows/main.yml)
 2. Require `CLA Signed` in the repository's ruleset and pin its source to your Quick CLA app.
 
 > [!IMPORTANT]
-> When `CLA.md` changes, earlier passing checks still satisfy the ruleset until the queued re-checks finish. Removing `CLA.md` or changing the default branch does not queue re-checks, and a required check that never reports blocks every merge.
+> When `CLA.md` changes, earlier passing checks still satisfy the ruleset until the queued re-checks finish. Removing `CLA.md` or changing the default branch doesn't queue re-checks, and a required check that never reports blocks every merge.
 
 ## Backups and limits
 
 - **Backups:** D1 Time Travel covers recent states within your plan's [recovery window](https://developers.cloudflare.com/d1/reference/time-travel/). Export snapshots with `npx wrangler d1 export quick-cla --remote --output=backup.sql`. Restoring an older backup brings back rows deleted after it was taken.
-- **Verified commits:** GitHub-verified commits signed with the author's key need no authorship confirmation. GitHub web-UI commits (`web-flow`, including **Update branch**) are signed by GitHub as committer, not the author's key, so they do not count as author-verified.
+- **Verified commits:** GitHub-verified commits signed with the author's key need no authorship confirmation. GitHub web-UI commits (`web-flow`, including **Update branch**) are signed by GitHub as committer, not the author's key, so they don't count as author-verified.
 - **PR-branch write access:** Quick CLA treats the pull request author as vouching for commits attributed to them on that pull request. Collaborators with push access to that branch can push commits attributed to the pull request author.
 - **Shared head SHA:** Pull requests with the same head SHA share one `CLA Signed` result, so the latest evaluation wins.
-- **Forks and merge queues:** Click **Re-run** on `CLA Signed` itself for fork pull requests. Quick CLA evaluates pull requests only, so do not require `CLA Signed` in a merge queue.
-- **Dead-letter queue:** Monitor webhook deliveries and `quick-cla-dlq`. **Re-run** re-evaluates a pull request but cannot record a signature. For a lost signing job, the contributor reposts the line.
+- **Forks and merge queues:** Click **Re-run** on `CLA Signed` itself for fork pull requests. Quick CLA evaluates pull requests only, so don't require `CLA Signed` in a merge queue.
+- **Dead-letter queue:** Monitor webhook deliveries and `quick-cla-dlq`. **Re-run** re-evaluates a pull request but can't record a signature. For a lost signing job, the contributor reposts the line.
 
 ## Data handling
 
