@@ -31,16 +31,15 @@ export const CHECK_NAME = 'CLA Signed';
 export const COMMENT_MARKER = '<!-- quick-cla:status -->';
 const ACCEPTANCE_RE = /^I have read and hereby sign the CLA \(sha256 ([0-9a-f]{64})\)\.$/;
 const AUTHORSHIP_RE =
-	/^I confirm I authored the commits attributed to me in this pull request \(up to ([0-9a-f]{40}|[0-9a-f]{64})\)\.$/;
-// Caps keep comments and check summaries under GitHub's 65,535-character limit, and keep a spoofed
+	/^I confirm I authored the commits attributed to me in this pull request \(head ([0-9a-f]{40}|[0-9a-f]{64})\)\.$/;
+// Cap keeps comments and check summaries under GitHub's 65,535-character limit, and keeps a spoofed
 // author list from notifying hundreds of accounts.
-const MAX_UNLINKED_DISPLAY = 20;
-const MAX_MENTIONS = 50;
+const MAX_DISPLAY = 10;
 
 export const acceptancePhrase = (sha256: string) =>
 	`I have read and hereby sign the CLA (sha256 ${sha256}).`;
 export const authorshipPhrase = (headSha: string) =>
-	`I confirm I authored the commits attributed to me in this pull request (up to ${headSha}).`;
+	`I confirm I authored the commits attributed to me in this pull request (head ${headSha}).`;
 
 export interface AuthorInfo {
 	readonly userId: number;
@@ -190,7 +189,7 @@ export const collectAuthors = (
 	const [linked, unlinked] = Arr.partition(authorRows(commits), (r) =>
 		Option.match(r.user, {
 			onSome: (user) => Result.succeed({ ...r, user }),
-			onNone: () => Result.fail(r.commit.sha.slice(0, 12)),
+			onNone: () => Result.fail(r.commit.sha),
 		}),
 	);
 	const authors = pipe(
@@ -220,30 +219,18 @@ const confirmedUsersForHead = (comments: ReadonlyArray<IssueComment>, headSha: s
 		HashSet.fromIterable,
 	);
 
-const mentions = (authors: ReadonlyArray<AuthorInfo>) => {
-	const shown = authors
-		.slice(0, MAX_MENTIONS)
-		.map((a) => `@${a.login}`)
-		.join(', ');
-	const hidden = authors.length - MAX_MENTIONS;
-	return hidden > 0 ? `${shown} and ${hidden} more` : shown;
+const listFormat = new Intl.ListFormat('en');
+
+const joinCapped = <A>(items: ReadonlyArray<A>, format: (item: A) => string) => {
+	const shown = items.slice(0, MAX_DISPLAY).map(format);
+	const hidden = items.length - MAX_DISPLAY;
+	return listFormat.format(hidden > 0 ? [...shown, `${hidden} more`] : shown);
 };
+const mentions = (authors: ReadonlyArray<AuthorInfo>) => joinCapped(authors, (a) => `@${a.login}`);
+const commitLinks = (repo: string, shas: ReadonlyArray<string>) =>
+	joinCapped(shas, (sha) => `https://github.com/${repo}/commit/${sha}`);
 const section = (condition: boolean, lines: ReadonlyArray<string>) =>
 	condition ? [...lines, ''] : [];
-
-const renderUnlinkedLines = (unlinked: ReadonlyArray<string>) => {
-	const visible = unlinked.slice(0, MAX_UNLINKED_DISPLAY);
-	const remaining = unlinked.length - visible.length;
-	return [
-		'**Unlinked commit authors:** GitHub did not link an author or co-author on these commits to a GitHub account:',
-		'```text',
-		...visible,
-		...(remaining > 0 ? [`... and ${remaining} more`] : []),
-		'```',
-		'',
-		'Add and verify the commit email in GitHub Settings → Emails, or amend the commits to a linked address. Then click **Re-run** on `CLA Signed`.',
-	];
-};
 
 const renderPrivacyFooter = (privacyNoticeUrl: Option.Option<string>) => [
 	'<details><summary>What we store when you sign</summary>',
@@ -260,6 +247,7 @@ const renderPrivacyFooter = (privacyNoticeUrl: Option.Option<string>) => [
 
 const renderComment = ({
 	passed,
+	repo,
 	claUrl,
 	claSha256,
 	headSha,
@@ -271,6 +259,7 @@ const renderComment = ({
 	privacyNoticeUrl,
 }: {
 	readonly passed: boolean;
+	readonly repo: string;
 	readonly claUrl: string;
 	readonly claSha256: string;
 	readonly headSha: string;
@@ -315,7 +304,11 @@ const renderComment = ({
 					'',
 					'You can also push GitHub-verified commits instead. If you did not author those commits, tell a maintainer and do not confirm.',
 				]),
-				...section(unlinked.length > 0, renderUnlinkedLines(unlinked)),
+				...section(unlinked.length > 0, [
+					`**Unlinked commit authors:** ${commitLinks(repo, unlinked)}`,
+					'',
+					'GitHub did not link an author or co-author on these commits to a GitHub account. Add and verify the commit email in GitHub Settings → Emails, or amend the commits to a linked address. Then click **Re-run** on `CLA Signed`.',
+				]),
 				...renderPrivacyFooter(privacyNoticeUrl),
 			].join('\n');
 
@@ -414,6 +407,7 @@ export const evaluate = ({
 	const claUrl = claBlobUrl(repo, agreement.ref);
 	const body = renderComment({
 		passed,
+		repo,
 		claUrl,
 		claSha256,
 		headSha: pr.head.sha,

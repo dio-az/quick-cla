@@ -82,6 +82,6 @@ For CI deploys via [`.github/workflows/main.yml`](../.github/workflows/main.yml)
 
 ## Data handling
 
-While evaluating a pull request, Quick CLA reads GitHub user IDs, logins, commit signature metadata, and pull request comments. Status comments and check summaries publish check results, pending logins, and short commit IDs for unlinked authors. Ledger rows stay in D1 until removed manually (see [Provenance and audit](./audit.md)).
+While evaluating a pull request, Quick CLA reads GitHub user IDs, logins, commit signature metadata, and pull request comments. Status comments and check summaries publish check results, pending logins, and commit links for unlinked authors. Ledger rows stay in D1 until removed manually (see [Provenance and audit](./audit.md)).
 
 Worker execution, logs, and traces run globally even when D1 and Queues use `--jurisdiction`.

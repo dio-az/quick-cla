@@ -24,7 +24,7 @@ const CLA_REF = 'abc123def456';
 const HEAD_SHA = 'a'.repeat(40);
 const SHA256_HEAD = 'b'.repeat(64);
 const CLA_ACCEPTANCE = `I have read and hereby sign the CLA (sha256 ${CLA_SHA}).`;
-const HEAD_CONFIRMATION = `I confirm I authored the commits attributed to me in this pull request (up to ${HEAD_SHA}).`;
+const HEAD_CONFIRMATION = `I confirm I authored the commits attributed to me in this pull request (head ${HEAD_SHA}).`;
 
 const CREATED_AT = DateTime.makeUnsafe('2026-12-07T14:00:00Z');
 const EDITED_AT = DateTime.makeUnsafe('2026-12-07T14:05:00Z');
@@ -312,30 +312,33 @@ describe('evaluate', () => {
 			});
 			assert.equal(result.conclusion, 'action_required');
 			assert.equal(result.output.title, 'CLA action required (1 unlinked commit)');
-			assert.match(bodyOf(result), /\n555555555555\n/);
+			assert.ok(
+				bodyOf(result).includes(
+					`**Unlinked commit authors:** https://github.com/${REPO}/commit/555555555555\n`,
+				),
+			);
 		});
 	});
 
 	describe('rendering limits', () => {
-		it('lists at most 20 unlinked commits', () => {
-			const commits = Array.from({ length: 21 }, (_, i) =>
+		it('lists at most 10 unlinked commits', () => {
+			const commits = Array.from({ length: 11 }, (_, i) =>
 				commit(`sha${String(i).padStart(9, '0')}`, { author: {} }),
 			);
-			const body = bodyOf(runEval({ expectedCommitCount: 21, commits }));
-			assert.ok(body.includes('sha000000019'));
-			assert.ok(!body.includes('sha000000020'));
-			assert.ok(body.includes('... and 1 more'));
+			const body = bodyOf(runEval({ expectedCommitCount: 11, commits }));
+			assert.ok(body.includes(`https://github.com/${REPO}/commit/sha000000009, and 1 more`));
+			assert.ok(!body.includes('sha000000010'));
 		});
 
-		it('mentions at most 50 pending authors', () => {
-			const commits = Array.from({ length: 51 }, (_, i) =>
+		it('mentions at most 10 pending authors', () => {
+			const commits = Array.from({ length: 11 }, (_, i) =>
 				commit(`sha${String(i).padStart(9, '0')}`, {
 					author: { uid: 1000 + i, login: `user${String(i).padStart(2, '0')}` },
 				}),
 			);
-			const body = bodyOf(runEval({ expectedCommitCount: 51, commits }));
-			assert.ok(body.includes('@user49 and 1 more'));
-			assert.ok(!body.includes('@user50'));
+			const body = bodyOf(runEval({ expectedCommitCount: 11, commits }));
+			assert.ok(body.includes('@user09, and 1 more'));
+			assert.ok(!body.includes('@user10'));
 		});
 	});
 });
