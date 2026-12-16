@@ -9,7 +9,7 @@
 		"lint": "oxlint",
 		"fmt": "oxfmt",
 		"fmt:check": "oxfmt --check",
-		"check": "npm run typecheck && npm run lint && npm run fmt:check && npm test",
+		"check": "npm run build && npm run typecheck && npm run lint && npm run fmt:check && npm test",
 		"dev": "wrangler dev",
 		"deploy": "wrangler deploy",
 		"db:migrate": "wrangler d1 migrations apply quick-cla --remote",
@@ -36,8 +36,5 @@
 		"extends": [
 			"@commitlint/config-conventional"
 		]
-	},
-	"allowScripts": {
-		"lefthook": false
 	}
 }
