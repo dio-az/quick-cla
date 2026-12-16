@@ -3,7 +3,7 @@
 Each deployment runs one GitHub App with a Cloudflare Worker, queues, and D1 database serving every installed repository. Requires Node.js 26, a Cloudflare account, and a domain on Cloudflare for your webhook.
 
 > [!IMPORTANT]
-> This repository is configured for `quick-cla.dio-az.dev` and names Diogo Azevedo as data controller in `public/privacy.html`. Before deploying your own instance, replace the D1 database ID, domain, `BOT_LOGIN`, `PRIVACY_NOTICE_URL`, `public/privacy.html`, and the `production` URL in `.github/workflows/main.yml`.
+> This repository is configured for `quick-cla.dio-az.dev` and names Diogo Azevedo as data controller in `public/privacy.html`. Before deploying your own instance, replace the D1 database ID, domain, `BOT_LOGIN`, `PRIVACY_NOTICE_URL`, `public/privacy.html`, and the `production` URL in `.github/workflows/main.yml`, and review `ALLOWLIST`.
 
 ## 1. Create the database and queues
 

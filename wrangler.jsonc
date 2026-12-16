@@ -50,6 +50,8 @@
 		]
 	},
 	"vars": {
+		// dependabot[bot], renovate[bot], claude, cursoragent, Copilot, codex
+		"ALLOWLIST": "49699333,29139614,81847,199161495,223556219,267193182",
 		"PRIVACY_NOTICE_URL": "https://quick-cla.dio-az.dev/privacy"
 	}
 }
