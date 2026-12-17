@@ -17,6 +17,7 @@ const TEST_PEM = privateKey.export({ type: 'pkcs1', format: 'pem' });
 const WEBHOOK_SECRET = 'whsec_test_123';
 const WEBHOOK_URL = 'https://quick-cla.example.com/webhook';
 const PRIVACY_URL = 'https://example.com/privacy';
+const PRIVACY_LINK = `[privacy notice](${PRIVACY_URL})`;
 const CLA_TEXT = '# Contributor License Agreement\n\nTest CLA.\n';
 const sha256Hex = (data: string | Uint8Array) => createHash('sha256').update(data).digest('hex');
 const CLA_SHA = sha256Hex(CLA_TEXT);
@@ -641,7 +642,7 @@ describe('pull request check', () => {
 		});
 		assert.match(recorded_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
 		assert.deepEqual(acceptMock.updatedCommentIds, [statusComment.id]);
-		assert.ok(acceptMock.checkRuns[0]!.output.summary.includes(PRIVACY_URL));
+		assert.ok(acceptMock.checkRuns[0]!.output.summary.includes(PRIVACY_LINK));
 		assert.deepEqual(acceptMock.reactions, [{ id: 501, content: 'hooray' }]);
 		assert.equal(acceptMock.checkRuns[0]!.conclusion, 'success');
 		// The grant covers Alice's other PRs too.
@@ -671,7 +672,7 @@ describe('pull request check', () => {
 		assert.ok(reply.includes('@bystander'));
 		assert.ok(reply.includes('GitHub Settings'));
 		assert.ok(reply.includes('new comment'));
-		assert.ok(reply.includes(PRIVACY_URL));
+		assert.ok(reply.includes(PRIVACY_LINK));
 
 		// Own bot reply deduplicates a repeat.
 		await dispatchWebhook(issueCommentEvent(bystander), db, mock.fetchFn);
@@ -892,7 +893,7 @@ describe('pull request check', () => {
 		assert.ok(reply.includes('@alice'));
 		assert.ok(reply.includes(pinnedUrl));
 		assert.ok(reply.includes(CLA_ACCEPTANCE));
-		assert.ok(reply.includes(PRIVACY_URL));
+		assert.ok(reply.includes(PRIVACY_LINK));
 		await dispatchWebhook(issueCommentEvent(comment), db, mock.fetchFn);
 		assert.equal(mock.postedComments.length, 1);
 	});
