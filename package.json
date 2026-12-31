@@ -24,7 +24,7 @@
 		"@commitlint/cli": "^21.3.0",
 		"@commitlint/config-conventional": "^21.3.0",
 		"@effect/tsgo": "^0.77.1",
-		"@types/node": "^26.6.11",
+		"@types/node": "^26.6.12",
 		"html-minifier-terser": "^7.2.0",
 		"lefthook": "^2.3.2",
 		"oxfmt": "^0.82.0",
