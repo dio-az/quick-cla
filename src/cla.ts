@@ -240,7 +240,7 @@ const renderPrivacyFooter = (privacyNoticeUrl: Option.Option<string>) => [
 	'- Your GitHub user ID',
 	'- This repository and pull request',
 	'- The ID, text, and time of your comment',
-	'- The SHA-256 hash of the CLA version that you signed, and whether the grant is active or revoked',
+	'- The SHA-256 hash of the CLA version that you signed, and whether the signature is active or revoked',
 	'</details>',
 	...privacyParagraph(privacyNoticeUrl, ' for data handling and your right to object.'),
 ];
@@ -285,9 +285,9 @@ const renderComment = ({
 				...section(missing.length > 0, [
 					`**Pending signature:** ${mentions(missing)}`,
 					'',
-					'Contributing on behalf of a company? Make sure you have permission to sign first.',
+					'Contributing on behalf of another party? Make sure you have permission to sign first.',
 					'',
-					'Your signature covers your pull requests in this repository until the CLA changes. To sign, comment with:',
+					'Your signature covers your contributions to this repository. To sign, comment with:',
 					'',
 					'```text',
 					acceptancePhrase(claSha256),

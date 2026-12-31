@@ -31,9 +31,9 @@ When a pull request needs your signature, Quick CLA posts a comment like this:
 >
 > **Pending signature:** @alice
 >
-> Contributing on behalf of a company? Make sure you have permission to sign first.
+> Contributing on behalf of another party? Make sure you have permission to sign first.
 >
-> Your signature covers your pull requests in this repository until the CLA changes. To sign, comment with:
+> Your signature covers your contributions to this repository. To sign, comment with:
 >
 > ```text
 > I have read and hereby sign the CLA (sha256 72c852079a66679c9dc9f301ad6752f4a25d4a2eff8d3d59bec511c498b174f6).
