@@ -3,9 +3,7 @@ updates:
   - package-ecosystem: npm
     directory: /
     schedule:
-      interval: monthly
-    cooldown:
-      default-days: 7
+      interval: weekly
     groups:
       commitlint:
         patterns:
@@ -17,9 +15,7 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: monthly
-    cooldown:
-      default-days: 7
+      interval: weekly
     commit-message:
       prefix: ci
       include: scope
