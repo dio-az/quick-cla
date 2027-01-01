@@ -30,7 +30,7 @@
 		"oxfmt": "^0.82.0",
 		"oxlint": "^1.97.0",
 		"typescript": "^7.1.2",
-		"wrangler": "^4.173.1"
+		"wrangler": "^4.177.0"
 	},
 	"commitlint": {
 		"extends": [
